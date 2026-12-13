@@ -45,13 +45,25 @@
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260317003" />
     <ClCompile Include="Main.cpp" />
     <ClCompile Include="Launcher.cpp" />
+    <ClCompile Include="Updates.cpp" />
     <ClInclude Include="Launcher.h" />
+    <ClInclude Include="Updates.h" />
+    <ClInclude Include="Version.h" />
+    <ResourceCompile Include="App.rc" />
     <RuntimeContent Include="..\assets\logo.png" />
+    <RuntimeContent Include="..\assets\logo-animated.gif" />
     <RuntimeContent Include="..\scripts\launch_phoenix_mica.py" />
     <RuntimeContent Include="..\scripts\phoenix-composition.wds" />
     <RuntimeContent Include="..\scripts\phoenix-style.js" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <Target Name="DeduplicateAppRuntimeInitializer" BeforeTargets="WarnCompileDuplicatedFilename">
+    <ItemGroup>
+      <_AppRuntimeInitializer Include="@(ClCompile)" Condition="'%(ClCompile.Filename)' == 'WindowsAppRuntimeAutoInitializer'" />
+      <ClCompile Remove="@(_AppRuntimeInitializer)" />
+      <ClCompile Include="@(_AppRuntimeInitializer->Distinct())" />
+    </ItemGroup>
+  </Target>
   <Target Name="CopyPhoenixFiles" AfterTargets="Build">
     <Copy SourceFiles="@(RuntimeContent)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
   </Target>

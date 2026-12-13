@@ -4,3 +4,4 @@ __pycache__/
 /app/bin/
 /app/obj/
 /app/.vs/
+/dist/

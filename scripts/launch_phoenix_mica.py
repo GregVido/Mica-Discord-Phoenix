@@ -251,25 +251,25 @@ def normalize(config):
     return template
 
 
-def write_debug_profile(path, config, scale):
+def write_debug_profile(path, config, scale, opaque=False):
     palette = {}
     for area, style in config["areas"].items():
         red, green, blue = bytes.fromhex(style["color"][1:])
         hue, lightness, saturation = colorsys.rgb_to_hls(red / 255, green / 255, blue / 255)
         palette[area] = [hue, saturation, lightness, style["opacity"] / 100]
-    atomic_json(path, {"scale": scale, "palette": palette})
+    atomic_json(path, {"scale": scale, "palette": palette, "opaque": opaque})
 
 
 def read_debugger_output(stream, events):
     with stream:
         for line in stream:
             if line.startswith(("GPUI HWND=", "BLOCK PHOENIX ROOT:", "PALETTE READY",
-                                "PALETTE ERROR", "Unable to load script")):
+                                "PALETTE ERROR", "Unable to load script", "Couldn't resolve error")):
                 events.put(line.strip())
     events.put(None)
 
 
-def wait_for_render(events, stop):
+def wait_for_render(events, stop, opaque=False):
     hwnd = None
     lower_root_hidden = False
     deadline = time.monotonic() + 90
@@ -280,14 +280,14 @@ def wait_for_render(events, stop):
             continue
         if event is None:
             raise RuntimeError("Phoenix exited before rendering. Close any existing Phoenix instance.")
-        if event.startswith(("PALETTE ERROR", "Unable to load script")):
+        if event.startswith(("PALETTE ERROR", "Unable to load script", "Couldn't resolve error")):
             raise RuntimeError(event)
         if window := HWND_PATTERN.match(event):
             hwnd = int(window[1], 16)
             lower_root_hidden = False
         elif event.startswith("BLOCK PHOENIX ROOT:"):
             lower_root_hidden = True
-        elif hwnd and lower_root_hidden and event.startswith("PALETTE READY"):
+        elif hwnd and (opaque or lower_root_hidden) and event.startswith("PALETTE READY"):
             return hwnd
     if not stop.is_set():
         raise TimeoutError("No compatible dark Phoenix scene appeared within 90 seconds.")
@@ -320,31 +320,22 @@ def resolve_phoenix(path):
 def run_preview(args, settings, stop, status, changes=None):
     phoenix = resolve_phoenix(args.phoenix)
     backdrop = settings["backdrop"]
-    protected = (backdrop == "solid" or settings["hdr"] == "solid" or
-                 settings["hdr"] == "auto" and hdr_is_active())
-    if protected:
-        status("Launching native, opaque Phoenix for text readability.")
-        process = subprocess.Popen([str(phoenix)], cwd=phoenix.parent,
-                                   creationflags=subprocess.CREATE_NO_WINDOW)
-        try:
-            wait_for_exit(process, stop)
-            return process.returncode or 0
-        finally:
-            if process.poll() is None:
-                process.terminate()
-                process.wait(timeout=10)
-
+    hdr_protected = settings["hdr"] == "auto" and hdr_is_active() is not False
+    opaque = backdrop == "solid" or settings["hdr"] == "solid" or hdr_protected
     cdb = args.cdb or find_cdb()
-    symbols = Path(os.environ["ProgramData"]) / "dbg" / "sym"
+    symbols = (Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+               / "Mica Discord Phoenix" / "symbols")
     symbol_path = f"srv*{symbols}*https://msdl.microsoft.com/download/symbols"
-    status(f"Starting Phoenix with {backdrop}…")
+    status("Starting Phoenix with HDR text protection…" if hdr_protected else
+           f"Starting Phoenix with {'an opaque palette' if opaque else backdrop}…")
     with tempfile.TemporaryDirectory(prefix="phoenix-mica-", ignore_cleanup_errors=True) as workdir:
         config = Path(workdir) / "palette.json"
         script = Path(workdir) / "session.wds"
-        write_debug_profile(config, settings, 1)
+        write_debug_profile(config, settings, 1, opaque)
         script.write_text(
             f'.scriptload "{STYLE_SCRIPT}"\n'
             f'dx @$scriptContents.configure({json.dumps(str(config))})\n'
+            f'r @$t19 = {int(opaque)}\n'
             + SCRIPT.read_text(encoding="utf-8"), encoding="utf-8",
         )
         debugger = subprocess.Popen(
@@ -356,16 +347,18 @@ def run_preview(args, settings, stop, status, changes=None):
         events = Queue()
         Thread(target=read_debugger_output, args=(debugger.stdout, events), daemon=True).start()
         try:
-            hwnd = wait_for_render(events, stop)
+            hwnd = wait_for_render(events, stop, opaque)
             if not hwnd:
                 return 0
-            if settings["hdr"] == "auto" and hdr_is_active(hwnd):
-                raise RuntimeError("Phoenix opened on an HDR display. Select Solid for this preview.")
+            if not opaque and settings["hdr"] == "auto" and hdr_is_active(hwnd) is not False:
+                raise RuntimeError("Phoenix opened on an HDR display. Select Solid to use its colors there.")
             dpi = windows_function(ctypes.WinDLL("user32"), "GetDpiForWindow", w.UINT, w.HWND)
             scale = max(dpi(hwnd), 96) / 96
-            write_debug_profile(config, settings, scale)
-            apply_backdrop(hwnd, phoenix, BACKDROPS[backdrop])
-            status(f"{backdrop.title()} active • Customize the palette while Phoenix runs.")
+            write_debug_profile(config, settings, scale, opaque)
+            if not opaque:
+                apply_backdrop(hwnd, phoenix, BACKDROPS[backdrop])
+            status("HDR protection active · Colors applied with opaque surfaces." if hdr_protected else
+                   "Solid palette active." if opaque else f"{backdrop.title()} active · Palette applied.")
             while not stop.wait(0.10) and debugger.poll() is None:
                 if changes is None:
                     continue
@@ -373,22 +366,20 @@ def run_preview(args, settings, stop, status, changes=None):
                     updated = changes.get_nowait()
                 except Empty:
                     continue
-                if updated["backdrop"] == "solid" or updated["hdr"] != settings["hdr"]:
-                    status("Stop and restart the preview to change the HDR or Solid policy.")
+                if ((updated["backdrop"] == "solid") != (backdrop == "solid") or
+                        updated["hdr"] != settings["hdr"]):
+                    status("Restart Discord to apply the new HDR or Solid setting.")
                     continue
-                write_debug_profile(config, updated, scale)
-                apply_backdrop(hwnd, phoenix, BACKDROPS[updated["backdrop"]], extend_frame=False)
-                status(f'{updated["backdrop"].title()} active • Palette applied.')
+                write_debug_profile(config, updated, scale, opaque)
+                if not opaque:
+                    apply_backdrop(hwnd, phoenix, BACKDROPS[updated["backdrop"]], extend_frame=False)
+                status("HDR protection active · Colors updated." if hdr_protected else
+                       "Solid palette updated." if opaque else f'{updated["backdrop"].title()} active · Palette applied.')
             return debugger.returncode or 0
         finally:
             if debugger.poll() is None:
                 debugger.terminate()
                 debugger.wait(timeout=10)
-
-
-def wait_for_exit(process, stop):
-    while process.poll() is None and not stop.wait(0.20):
-        pass
 
 
 def load_profile(path):

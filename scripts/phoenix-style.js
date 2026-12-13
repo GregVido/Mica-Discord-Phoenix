@@ -88,7 +88,7 @@ function classify(rect, frame, scale) {
     if (w >= 32 * scale && h >= 20 * scale) return "Controls";
 }
 
-function plan(values, count, scale, palette) {
+function plan(values, count, scale, palette, opaque = false) {
     const [, , width, height] = boundsAt(values, 2);
     if (width < 320 * scale || height < 210 * scale ||
         !isDark(values, 0) || !isRoot(values, 0, width, height)) return [];
@@ -132,7 +132,7 @@ function plan(values, count, scale, palette) {
         if (!area) continue;
         if (box) edits.push([offset + 2, box.concat(box).map(asWord)]);
         const rgb = palette[area].slice(0, 3);
-        const alpha = duplicate ? 0 : palette[area][3];
+        const alpha = duplicate ? 0 : opaque && area === "Window" ? 1 : palette[area][3];
         edits.push([offset + 12, rgb.concat(alpha).map(asWord)]);
     }
     return edits;
@@ -165,7 +165,7 @@ function applyTheme(scene) {
         const count = length.asNumber();
         if (!config || count <= 0 || count > 0x1000) return 0;
         const values = host.memory.readMemoryValues(address, count * 40, 4);
-        const edits = plan(values, count, config.scale, config.palette);
+        const edits = plan(values, count, config.scale, config.palette, config.opaque);
         const forward = [];
         restoreCommands = [];
         for (const [offset, data] of edits) {

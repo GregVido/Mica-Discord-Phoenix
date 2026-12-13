@@ -17,6 +17,7 @@ namespace {
 using std::filesystem::path;
 constexpr auto Title = L"Mica Discord Phoenix";
 constexpr auto LaunchArgument = L"--discord";
+constexpr auto SessionMutex = L"Local\\MicaDiscordPhoenix.Launcher";
 
 path KnownFolder(REFKNOWNFOLDERID id)
 {
@@ -81,6 +82,8 @@ std::wstring Quoted(path const& value)
 
 path Python()
 {
+    auto const embedded = Executable().parent_path() / L"python" / L"python.exe";
+    if (std::filesystem::is_regular_file(embedded)) return embedded;
     wchar_t file[32768]{};
     auto const length = SearchPathW(nullptr, L"python.exe", nullptr,
                                     static_cast<DWORD>(std::size(file)), file, nullptr);
@@ -155,20 +158,45 @@ path Executable()
     return std::wstring_view(file, length);
 }
 
-void Launch()
+void OpenFile(path const& file, wchar_t const* arguments)
 {
-    auto const application = Executable();
     SHELLEXECUTEINFOW info{};
     info.cbSize = sizeof(info);
-    info.lpFile = application.c_str();
-    info.lpParameters = LaunchArgument;
+    info.lpFile = file.c_str();
+    info.lpParameters = arguments;
     info.nShow = SW_SHOWNORMAL;
     if (!ShellExecuteExW(&info)) winrt::throw_last_error();
 }
 
+void Launch() { OpenFile(Executable(), LaunchArgument); }
+
+bool SessionActive()
+{
+    winrt::handle session{ OpenMutexW(SYNCHRONIZE, FALSE, SessionMutex) };
+    return static_cast<bool>(session);
+}
+
+std::wstring SessionStatus()
+{
+    if (!SessionActive()) return L"Discord will load this profile when opened from a Mica shortcut.";
+    auto log = Tail(AppData() / L"launch.log");
+    auto const last = log.find_last_not_of(L"\r\n");
+    if (last == std::wstring::npos) return L"Starting the Mica session…";
+    auto const start = log.rfind(L'\n', last);
+    auto const offset = start == std::wstring::npos ? 0 : start + 1;
+    return log.substr(offset, last - offset + 1);
+}
+
+void OpenDataFolder()
+{
+    auto const directory = AppData();
+    std::filesystem::create_directories(directory);
+    OpenFile(directory);
+}
+
 int RunDiscord()
 {
-    winrt::handle running{ CreateMutexW(nullptr, FALSE, L"Local\\MicaDiscordPhoenix.Launcher") };
+    winrt::handle running{ CreateMutexW(nullptr, FALSE, SessionMutex) };
     auto const existing = GetLastError() == ERROR_ALREADY_EXISTS;
     if (!running) winrt::throw_last_error();
     if (existing) {
@@ -278,6 +306,35 @@ void RedirectDiscordShortcut(bool enabled)
             throw winrt::hresult_error(E_FAIL, L"The original Discord shortcut backup is missing.");
         }
         std::filesystem::copy_file(backup, file, std::filesystem::copy_options::overwrite_existing);
+    }
+}
+
+void RefreshShortcuts()
+{
+    for (auto const id : {FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_Startup}) {
+        auto const file = Shortcut(id);
+        if (std::filesystem::is_regular_file(file)) SaveLink(file);
+    }
+    auto const original = DiscordShortcut();
+    if (!std::filesystem::is_regular_file(original) ||
+        !std::filesystem::is_regular_file(AppData() / L"Discord-original.lnk")) return;
+    auto link = NewLink();
+    ReadLink(original, link);
+    wchar_t arguments[256]{};
+    winrt::check_hresult(link->GetArguments(arguments, static_cast<int>(std::size(arguments))));
+    if (std::wstring_view(arguments) == LaunchArgument &&
+        SamePath(LinkTarget(link).filename(), Executable().filename())) SaveLink(original);
+}
+
+void RemoveShortcuts()
+{
+    if (UsesDiscordShortcut()) RedirectDiscordShortcut(false);
+    for (auto const id : {FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_Startup}) {
+        auto const file = Shortcut(id);
+        if (!std::filesystem::is_regular_file(file)) continue;
+        auto link = NewLink();
+        ReadLink(file, link);
+        if (SamePath(LinkTarget(link), Executable())) std::filesystem::remove(file);
     }
 }
 

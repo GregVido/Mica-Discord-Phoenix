@@ -1,13 +1,13 @@
 $$ Load at the initial user-mode break of Discord Phoenix 2.0.101321 x64.
 $$ The launcher loads and configures phoenix-style.js before these commands.
-$$ t2: window, t3: renderer, t12: lower target.
+$$ t2: window, t3: renderer, t12: lower target, t19: opaque palette.
 r @$t2 = 0
 r @$t12 = 0
 r @$t3 = 0
-bp discord_desktop+0xEE2914D "r @$t2=@rdi; r @$t12=0; r @$t3=0; .printf \"GPUI HWND=%p\\n\", @$t2; eq @rbp+0x310 ffffffffffffffff; r rip=discord_desktop+0xEE298A4; gc"
-bu dcomp!DirectComposition::CHwndTarget::InitWindow ".if ((@rdx == @$t2) & (@r8d == 0)) { r @$t12=@rcx; .printf \"PHOENIX TARGET=%p HWND=%p\\n\", @rcx, @rdx }; gc"
-bu dcomp!DirectComposition::CHwndTarget::SetRoot ".if ((@$t12 != 0) & (@rcx == @$t12)) { .printf \"BLOCK PHOENIX ROOT: Target=%p Visual=%p\\n\", @rcx, @rdx; r rdx=0 }; gc"
-bp discord_desktop+0xEDCD330 ".if ((@$t2 != 0) & (poi(@rcx+0x1540) == @$t2)) { .if (@$t3 != @rcx) { r @$t3=@rcx; .printf \"RENDERER=%p Appearance=%u -> Blurred\\n\", @rcx, (@r8 & 0xff) }; r r8=2 }; gc"
+bp discord_desktop+0xEE2914D "r @$t2=@rdi; r @$t12=0; r @$t3=0; .printf \"GPUI HWND=%p\\n\", @$t2; .if (@$t19 == 0) { eq @rbp+0x310 ffffffffffffffff; r rip=discord_desktop+0xEE298A4 }; gc"
+.if (@$t19 == 0) { bu dcomp!DirectComposition::CHwndTarget::InitWindow ".if ((@rdx == @$t2) & (@r8d == 0)) { r @$t12=@rcx }; gc" }
+.if (@$t19 == 0) { bu dcomp!DirectComposition::CHwndTarget::SetRoot ".if ((@$t12 != 0) & (@rcx == @$t12)) { .printf \"BLOCK PHOENIX ROOT: Target=%p Visual=%p\\n\", @rcx, @rdx; r rdx=0 }; gc" }
+bp discord_desktop+0xEDCD330 ".if ((@$t2 != 0) & (poi(@rcx+0x1540) == @$t2)) { r @$t3=@rcx; .if (@$t19 == 0) { r r8=2 } }; gc"
 bp discord_desktop+0xEDF3FB0 ".if ((@$t3 != 0) & (@rdx == @$t3) & (@r8 != 0)) { dx @$scriptContents.applyTheme(@r8) }; gc"
 bp discord_desktop+0xD465B52 "dx @$scriptContents.restoreTheme(); gc"
 g

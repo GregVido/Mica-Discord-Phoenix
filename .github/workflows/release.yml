@@ -1,0 +1,82 @@
+name: Windows app build and release
+
+on:
+  pull_request:
+    paths:
+      - 'app/**'
+      - 'assets/logo*'
+      - 'installer/**'
+      - 'scripts/**'
+      - 'tests/**'
+      - '.github/workflows/release.yml'
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-app-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Verify the release version
+        shell: pwsh
+        run: |
+          $header = Get-Content -Raw app/Version.h
+          if ($header -notmatch 'Version\[\] = L"([0-9]+\.[0-9]+\.[0-9]+)"') { throw 'Missing app version' }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$($Matches[1])") {
+            throw 'The tag and app version must match.'
+          }
+      - name: Compile the self-contained WinUI app
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $msbuild = & $vswhere -latest -products '*' -requires Microsoft.Component.MSBuild -find 'MSBuild\Current\Bin\MSBuild.exe' | Select-Object -First 1
+          if (!$msbuild) { throw 'MSBuild was not found' }
+          & $msbuild app/MicaDiscordPhoenix.vcxproj /restore /m /p:Configuration=Release /p:Platform=x64 /v:minimal
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Test the renderer profiles
+        shell: pwsh
+        run: |
+          python -B -m unittest discover -s tests
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node tests/scene.test.js
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Package the Windows installer
+        shell: pwsh
+        run: ./scripts/package_app.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: mica-discord-phoenix-windows-x64
+          path: |
+            dist/Mica-Discord-Phoenix-Setup-x64.exe
+            dist/Mica-Discord-Phoenix-Setup-x64.exe.sha256
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: mica-discord-phoenix-windows-x64
+          path: dist
+      - name: Verify the artifact and publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          (cd dist && sha256sum --check Mica-Discord-Phoenix-Setup-x64.exe.sha256)
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Mica Discord Phoenix $GITHUB_REF_NAME" --generate-notes --latest \
+            dist/Mica-Discord-Phoenix-Setup-x64.exe dist/Mica-Discord-Phoenix-Setup-x64.exe.sha256

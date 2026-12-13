@@ -111,7 +111,9 @@ def logo(phase):
 
 def main():
     ASSETS.mkdir(exist_ok=True)
-    logo(0).resize((256, 256), Image.Resampling.LANCZOS).save(ASSETS / "logo.png")
+    static = logo(0).resize((256, 256), Image.Resampling.LANCZOS)
+    static.save(ASSETS / "logo.png")
+    static.save(ASSETS / "logo.ico", sizes=[(size, size) for size in (16, 32, 48, 64, 128, 256)])
     frames = []
     for index in range(24):
         frame = logo(math.tau * index / 24).resize((192, 192), Image.Resampling.LANCZOS)

@@ -14,6 +14,11 @@
 
 ![Animated comparison of Acrylic, Mica and Mica Alt on Discord Phoenix. The wallpaper around the window remains visible.](assets/backdrops-animated.gif)
 
+<details>
+  <summary>See the WinUI settings</summary>
+  <p align="center"><img src="assets/app-preview.jpg" width="720" alt="Mica Discord Phoenix settings with backdrop choices, HDR protection, palette presets, and individual surface controls"></p>
+</details>
+
 ## Make it yours
 
 - Pick **Acrylic**, **Mica**, **Mica Alt**, or **Solid** in the WinUI 3 app.

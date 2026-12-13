@@ -1,4 +1,5 @@
 #include "Launcher.h"
+#include "PhoenixRenderer.h"
 
 #include <windows.h>
 #include <shlobj.h>
@@ -9,6 +10,7 @@
 #include <algorithm>
 #include <fstream>
 #include <memory>
+#include <regex>
 #include <string>
 
 namespace mica {
@@ -75,22 +77,27 @@ void SaveLink(path const& file)
     winrt::check_hresult(link.as<IPersistFile>()->Save(file.c_str(), TRUE));
 }
 
-std::wstring Quoted(path const& value)
+path FindInstalledPhoenix()
 {
-    return L"\"" + value.native() + L"\"";
-}
-
-path Python()
-{
-    auto const embedded = Executable().parent_path() / L"python" / L"python.exe";
-    if (std::filesystem::is_regular_file(embedded)) return embedded;
-    wchar_t file[32768]{};
-    auto const length = SearchPathW(nullptr, L"python.exe", nullptr,
-                                    static_cast<DWORD>(std::size(file)), file, nullptr);
-    if (!length || length >= std::size(file) || path(file).parent_path().filename() == L"WindowsApps") {
-        throw winrt::hresult_error(E_FAIL, L"Install Python 3.11 or later and add it to PATH.");
+    auto const root = DiscordRoot();
+    static const std::wregex pattern(L"^phoenix-([0-9]{1,9})\\.([0-9]{1,9})\\.([0-9]{1,9})$");
+    std::array<unsigned long, 3> newest{};
+    path match;
+    if (std::filesystem::is_directory(root)) {
+        for (auto const& folder : std::filesystem::directory_iterator(root)) {
+            auto const name = folder.path().filename().native();
+            std::wsmatch version;
+            if (!std::regex_match(name, version, pattern)) continue;
+            auto const parts = std::array{std::stoul(version[1]), std::stoul(version[2]), std::stoul(version[3])};
+            auto const executable = folder.path() / L"Discord.exe";
+            if ((match.empty() || parts > newest) && std::filesystem::is_regular_file(executable)) {
+                newest = parts;
+                match = executable;
+            }
+        }
     }
-    return file;
+    if (match.empty()) throw winrt::hresult_error(E_FAIL, L"No native Phoenix installation was found. Enable Discord Phoenix and open it once.");
+    return match;
 }
 
 bool IsDiscordPhoenix(DWORD pid)
@@ -207,48 +214,24 @@ int RunDiscord()
         throw winrt::hresult_error(E_FAIL, L"Discord Phoenix is already running. Quit it from the notification area, then open it with your Mica shortcut.");
     }
 
-    auto const location = Executable().parent_path();
-    auto const runner = location / L"launch_phoenix_mica.py";
     auto const data = AppData();
     auto const log = data / L"launch.log";
-    auto const python = Python();
-    if (!std::filesystem::is_regular_file(runner)) {
-        throw winrt::hresult_error(E_FAIL, L"The renderer scripts are missing from the application folder.");
-    }
     std::filesystem::create_directories(data);
-    auto command = Quoted(python) + L" -X utf8 -u " + Quoted(runner) +
-                   L" --launch --watch-profile --profile " + Quoted(data / L"profile.json");
-
-    PROCESS_INFORMATION process{};
-    {
-        SECURITY_ATTRIBUTES inheritable{ sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE };
-        auto const output = CreateFileW(log.c_str(), GENERIC_WRITE, FILE_SHARE_READ,
-                                        &inheritable, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (output == INVALID_HANDLE_VALUE) winrt::throw_last_error();
-        winrt::handle outputHandle{ output };
-        auto const input = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                                       &inheritable, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (input == INVALID_HANDLE_VALUE) winrt::throw_last_error();
-        winrt::handle inputHandle{ input };
-        STARTUPINFOW startup{};
-        startup.cb = sizeof(startup);
-        startup.dwFlags = STARTF_USESTDHANDLES;
-        startup.hStdInput = input;
-        startup.hStdOutput = output;
-        startup.hStdError = output;
-        if (!CreateProcessW(python.c_str(), command.data(), nullptr, nullptr, TRUE,
-                            CREATE_NO_WINDOW, nullptr, location.c_str(), &startup, &process)) {
-            winrt::throw_last_error();
-        }
-    }
-    winrt::handle child{ process.hProcess };
-    winrt::handle thread{ process.hThread };
-    if (WaitForSingleObject(child.get(), INFINITE) == WAIT_FAILED) winrt::throw_last_error();
-    DWORD result{};
-    if (!GetExitCodeProcess(child.get(), &result)) winrt::throw_last_error();
-    if (result != 0) {
-        auto const message = L"The renderer stopped. Log: " + log.native() + L"\n\n" + Tail(log);
-        throw winrt::hresult_error(E_FAIL, message);
+    std::ofstream output(log, std::ios::binary | std::ios::trunc);
+    if (!output) throw winrt::hresult_error(E_FAIL, L"The renderer log could not be opened.");
+    auto const status = [&](std::wstring_view message) { output << winrt::to_string(message) << std::endl; };
+    try {
+        auto const executable = FindInstalledPhoenix();
+        status(L"Checking rendering compatibility for " + executable.parent_path().filename().native() + L"…");
+        auto const initial = LoadProfile(data / L"profile.json");
+        LiveProfile live(initial);
+        RunPhoenix(executable, initial, live, status);
+    } catch (winrt::hresult_error const& error) {
+        status(error.message());
+        throw;
+    } catch (std::exception const& error) {
+        status(winrt::to_hstring(error.what()));
+        throw;
     }
     return 0;
 }

@@ -1,0 +1,55 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <optional>
+#include <string_view>
+
+namespace mica {
+
+enum class Material : uint32_t { Acrylic = 3, Mica = 2, MicaAlt = 4, Solid = 1 };
+enum class HdrPolicy : uint32_t { Automatic, Solid, Experimental };
+enum Area { WindowBase, TitleBar, Servers, Channels, Chat, Members, Composer, Account, Controls, AreaCount };
+
+struct PaletteEntry {
+    uint32_t rgb;
+    uint32_t opacity;
+    bool operator==(PaletteEntry const&) const = default;
+};
+
+struct Profile {
+    Material material{Material::Acrylic};
+    HdrPolicy hdr{HdrPolicy::Automatic};
+    std::array<PaletteEntry, AreaCount> palette{{
+        {0x17131B, 28}, {0x211923, 48}, {0x1D1620, 46}, {0x211923, 48}, {0x241B26, 52},
+        {0x211923, 60}, {0x302435, 80}, {0x2C2231, 76}, {0x382A3B, 88},
+    }};
+    bool operator==(Profile const&) const = default;
+};
+
+std::wstring FormatRgb(uint32_t rgb);
+uint32_t ParseRgb(std::wstring_view color);
+std::wstring_view MaterialName(Material material);
+std::wstring_view HdrName(HdrPolicy policy);
+Profile LoadProfile(std::filesystem::path const& path);
+void SaveProfile(std::filesystem::path const& path, Profile const& profile);
+
+class LiveProfile {
+public:
+    explicit LiveProfile(Profile const& initial);
+    ~LiveProfile();
+    LiveProfile(LiveProfile const&) = delete;
+    LiveProfile& operator=(LiveProfile const&) = delete;
+    std::optional<Profile> Read();
+
+private:
+    struct State;
+    std::unique_ptr<State> state;
+};
+
+bool SendLiveProfile(Profile const& profile);
+
+}

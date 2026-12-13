@@ -1,0 +1,508 @@
+#include "PhoenixRenderer.h"
+#include "PhoenixLayout.h"
+#include "PhoenixScene.h"
+
+#include <windows.h>
+#include <dcomp.h>
+#include <dwmapi.h>
+#include <dxgi1_6.h>
+#include <winrt/base.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstring>
+#include <cwctype>
+#include <optional>
+#include <unordered_map>
+#include <vector>
+
+namespace mica {
+namespace {
+
+using namespace std::chrono_literals;
+using Clock = std::chrono::steady_clock;
+
+constexpr uint32_t RendererWindow = 0x1540;
+constexpr uint32_t SceneQuadList = 0x6C8;
+constexpr uint32_t EmptyFrameHost = 0x310;
+constexpr uint32_t CompositionHwnd = 0x10;
+constexpr uint32_t CompositionTopmost = 0x18;
+
+template <typename T>
+bool Read(HANDLE process, uintptr_t address, T& result)
+{
+    SIZE_T size{};
+    return ReadProcessMemory(process, reinterpret_cast<void const*>(address), &result, sizeof(result), &size) &&
+           size == sizeof(result);
+}
+
+template <typename T>
+bool Write(HANDLE process, uintptr_t address, T const& value)
+{
+    SIZE_T size{};
+    return WriteProcessMemory(process, reinterpret_cast<void*>(address), &value, sizeof(value), &size) &&
+           size == sizeof(value);
+}
+
+struct ScopedWindow {
+    HWND handle{};
+    ~ScopedWindow() { if (handle) DestroyWindow(handle); }
+};
+
+struct CompositionProbe {
+    uint32_t setRootRva{};
+    std::array<uint8_t, 16> entry{};
+};
+
+CompositionProbe ProbeComposition()
+{
+    // The documented COM vtable supplies the entry point even when Windows relocates its implementation.
+    ScopedWindow window{CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 1, 1,
+                                       nullptr, nullptr, GetModuleHandleW(nullptr), nullptr)};
+    winrt::com_ptr<IDCompositionDesktopDevice> device;
+    winrt::com_ptr<IDCompositionTarget> lower, upper;
+    if (!window.handle || FAILED(DCompositionCreateDevice2(nullptr, IID_PPV_ARGS(device.put()))) ||
+        FAILED(device->CreateTargetForHwnd(window.handle, FALSE, lower.put())) ||
+        FAILED(device->CreateTargetForHwnd(window.handle, TRUE, upper.put()))) return {};
+
+    auto const local = GetCurrentProcess();
+    auto const lowerObject = reinterpret_cast<uintptr_t>(lower.get());
+    auto const upperObject = reinterpret_cast<uintptr_t>(upper.get());
+    HWND lowerWindow{}, upperWindow{};
+    BOOL lowerTopmost{}, upperTopmost{};
+    uintptr_t table{}, entry{};
+    if (!Read(local, lowerObject + CompositionHwnd, lowerWindow) || lowerWindow != window.handle ||
+        !Read(local, upperObject + CompositionHwnd, upperWindow) || upperWindow != window.handle ||
+        !Read(local, lowerObject + CompositionTopmost, lowerTopmost) || lowerTopmost ||
+        !Read(local, upperObject + CompositionTopmost, upperTopmost) || upperTopmost != TRUE ||
+        !Read(local, lowerObject, table) || !Read(local, table + 3 * sizeof(uintptr_t), entry)) return {};
+
+    HMODULE const dcomp = GetModuleHandleW(L"dcomp.dll");
+    HMODULE module{};
+    if (!dcomp || !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                      reinterpret_cast<wchar_t const*>(entry), &module) || module != dcomp) return {};
+    CompositionProbe probe;
+    auto const rva = entry - reinterpret_cast<uintptr_t>(dcomp);
+    if (rva > UINT32_MAX || !Read(local, entry, probe.entry)) return {};
+    probe.setRootRva = static_cast<uint32_t>(rva);
+    return probe;
+}
+
+bool IsHdr(HWND window)
+{
+    auto const monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+    winrt::com_ptr<IDXGIFactory1> factory;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(factory.put())))) return true;
+    for (UINT i = 0;; ++i) {
+        winrt::com_ptr<IDXGIAdapter1> adapter;
+        if (FAILED(factory->EnumAdapters1(i, adapter.put()))) break;
+        for (UINT j = 0;; ++j) {
+            winrt::com_ptr<IDXGIOutput> output;
+            if (FAILED(adapter->EnumOutputs(j, output.put()))) break;
+            DXGI_OUTPUT_DESC base{};
+            if (FAILED(output->GetDesc(&base)) || base.Monitor != monitor) continue;
+            auto const advanced = output.try_as<IDXGIOutput6>();
+            DXGI_OUTPUT_DESC1 description{};
+            if (!advanced || FAILED(advanced->GetDesc1(&description))) return true;
+            return description.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+        }
+    }
+    return true;
+}
+
+void SetBackdrop(HWND window, Material material, bool extend)
+{
+    if (extend) {
+        MARGINS const margins{-1, -1, -1, -1};
+        winrt::check_hresult(DwmExtendFrameIntoClientArea(window, &margins));
+        auto const style = GetWindowLongPtrW(window, GWL_STYLE);
+        SetLastError(0);
+        if (!SetWindowLongPtrW(window, GWL_STYLE, style & ~static_cast<LONG_PTR>(WS_CAPTION)) && GetLastError()) {
+            winrt::throw_last_error();
+        }
+        if (!SetWindowPos(window, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE |
+                          SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS)) winrt::throw_last_error();
+        BOOL const dark = TRUE;
+        DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
+    }
+    auto const value = static_cast<DWM_SYSTEMBACKDROP_TYPE>(material);
+    winrt::check_hresult(DwmSetWindowAttribute(window, DWMWA_SYSTEMBACKDROP_TYPE, &value, sizeof(value)));
+}
+
+struct WindowSearch { DWORD pid; HWND window{}; };
+
+BOOL CALLBACK FindWindowForPid(HWND window, LPARAM parameter)
+{
+    auto& search = *reinterpret_cast<WindowSearch*>(parameter);
+    DWORD pid{};
+    GetWindowThreadProcessId(window, &pid);
+    if (pid != search.pid || !IsWindowVisible(window) || GetWindow(window, GW_OWNER)) return TRUE;
+    search.window = window;
+    return FALSE;
+}
+
+PROCESS_INFORMATION Start(std::filesystem::path const& executable, DWORD flags)
+{
+    auto command = L"\"" + executable.native() + L"\"";
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION process{};
+    if (!CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, FALSE, flags,
+                        nullptr, executable.parent_path().c_str(), &startup, &process)) winrt::throw_last_error();
+    return process;
+}
+
+void RunWindowOnly(std::filesystem::path const& executable, Profile profile, LiveProfile& live, RenderStatus const& status)
+{
+    auto const child = Start(executable, 0);
+    winrt::handle process{child.hProcess}, thread{child.hThread};
+    status(L"Window effects only · This Phoenix renderer has changed. Its application surfaces may stay opaque.");
+    HWND previous{};
+    auto current = Material::Solid;
+    while (WaitForSingleObject(process.get(), 150) == WAIT_TIMEOUT) {
+        if (auto changed = live.Read()) profile = *changed;
+        WindowSearch search{child.dwProcessId};
+        EnumWindows(FindWindowForPid, reinterpret_cast<LPARAM>(&search));
+        if (!search.window) continue;
+        auto const material = profile.hdr == HdrPolicy::Solid || (profile.hdr == HdrPolicy::Automatic && IsHdr(search.window))
+                            ? Material::Solid : profile.material;
+        if (search.window != previous || current != material) {
+            try { SetBackdrop(search.window, material, false); }
+            catch (winrt::hresult_error const&) { status(L"Phoenix opened with its default appearance. Windows rejected the backdrop."); }
+            previous = search.window;
+            current = material;
+        }
+    }
+}
+
+enum class Point { Window, LowerRoot, Draw, Prepare, Restore };
+
+struct Breakpoint { Point point{}; uintptr_t address{}; };
+
+class SceneSession {
+public:
+    SceneSession(PhoenixLayout layout, CompositionProbe probe, PROCESS_INFORMATION child,
+                 Profile const& initial, LiveProfile& live, RenderStatus const& status)
+        : layout(layout), probe(probe), process(child.hProcess), initialThread(child.hThread), pid(child.dwProcessId),
+          profile(initial), startProfile(initial), live(live), status(status) {}
+
+    void Run()
+    {
+        status(L"Starting Discord Phoenix with the native renderer…");
+        DEBUG_EVENT event{};
+        while (true) {
+            if (!WaitForDebugEventEx(&event, 50)) {
+                if (GetLastError() != ERROR_SEM_TIMEOUT) winrt::throw_last_error();
+                Refresh();
+                continue;
+            }
+            DWORD result = DBG_CONTINUE;
+            bool const finished = event.dwDebugEventCode == EXIT_PROCESS_DEBUG_EVENT;
+            try { result = Handle(event); }
+            catch (...) {
+                ClearRegisters();
+                Restore();
+                ContinueDebugEvent(event.dwProcessId, event.dwThreadId, DBG_CONTINUE);
+                DebugActiveProcessStop(pid);
+                throw;
+            }
+            if (!ContinueDebugEvent(event.dwProcessId, event.dwThreadId, result)) winrt::throw_last_error();
+            if (finished) return;
+            Refresh();
+        }
+    }
+
+private:
+    DWORD Handle(DEBUG_EVENT const& event)
+    {
+        switch (event.dwDebugEventCode) {
+        case CREATE_PROCESS_DEBUG_EVENT: {
+            winrt::handle image{event.u.CreateProcessInfo.hFile};
+            base = reinterpret_cast<uintptr_t>(event.u.CreateProcessInfo.lpBaseOfImage);
+            IMAGE_DOS_HEADER dos{};
+            IMAGE_NT_HEADERS64 nt{};
+            if (!Read(process.get(), base, dos) || dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew < 0 ||
+                !Read(process.get(), base + dos.e_lfanew, nt) || nt.Signature != IMAGE_NT_SIGNATURE ||
+                nt.FileHeader.TimeDateStamp != layout.timestamp || nt.OptionalHeader.SizeOfImage != layout.imageSize) {
+                throw winrt::hresult_error(E_FAIL, L"Discord updated during launch. Open the shortcut again.");
+            }
+            Configure(false);
+            AddThread(event.dwThreadId);
+            break;
+        }
+        case CREATE_THREAD_DEBUG_EVENT: AddThread(event.dwThreadId); break;
+        case EXIT_THREAD_DEBUG_EVENT: threads.erase(event.dwThreadId); break;
+        case LOAD_DLL_DEBUG_EVENT: LoadModule(event.u.LoadDll); break;
+        case EXCEPTION_DEBUG_EVENT: return Exception(event.dwThreadId, event.u.Exception);
+        default: break;
+        }
+        return DBG_CONTINUE;
+    }
+
+    void LoadModule(LOAD_DLL_DEBUG_INFO const& info)
+    {
+        winrt::handle file{info.hFile};
+        if (!probe.setRootRva || !file) return;
+        wchar_t name[1024]{};
+        auto const length = GetFinalPathNameByHandleW(file.get(), name, static_cast<DWORD>(std::size(name)), 0);
+        if (!length || length >= std::size(name) || _wcsicmp(std::filesystem::path(name).filename().c_str(), L"dcomp.dll") != 0) return;
+        auto const candidate = reinterpret_cast<uintptr_t>(info.lpBaseOfDll) + probe.setRootRva;
+        std::array<uint8_t, 16> entry{};
+        if (Read(process.get(), candidate, entry) && entry == probe.entry) lowerRoot = candidate;
+    }
+
+    void Configure(bool initialized)
+    {
+        if (!initialized && layout.windowEntry) {
+            slots = {{{Point::Window, base + layout.windowEntry}, {}, {}, {}}};
+        } else {
+            slots = {{{Point::Draw, base + layout.draw}, {Point::Prepare, base + layout.prepare},
+                      {Point::Restore, base + layout.restore}, {Point::LowerRoot, translucent ? lowerRoot : 0}}};
+        }
+    }
+
+    void SetRegisters(CONTEXT& context) const
+    {
+        context.Dr0 = slots[0].address;
+        context.Dr1 = slots[1].address;
+        context.Dr2 = slots[2].address;
+        context.Dr3 = slots[3].address;
+        context.Dr7 = 0;
+        for (size_t i = 0; i < slots.size(); ++i) if (slots[i].address) context.Dr7 |= 1ull << (2 * i);
+        context.Dr6 &= ~0xFull;
+    }
+
+    void ConfigureThread(HANDLE thread) const
+    {
+        CONTEXT context{};
+        context.ContextFlags = CONTEXT_DEBUG_REGISTERS;
+        if (!GetThreadContext(thread, &context)) winrt::throw_last_error();
+        SetRegisters(context);
+        if (!SetThreadContext(thread, &context)) winrt::throw_last_error();
+    }
+
+    void AddThread(DWORD id)
+    {
+        winrt::handle thread{OpenThread(THREAD_GET_CONTEXT | THREAD_SET_CONTEXT, FALSE, id)};
+        if (!thread) winrt::throw_last_error();
+        ConfigureThread(thread.get());
+        threads.emplace(id, std::move(thread));
+    }
+
+    void ClearRegisters() noexcept
+    {
+        slots = {};
+        for (auto const& [id, thread] : threads) {
+            try { ConfigureThread(thread.get()); } catch (...) {}
+        }
+    }
+
+    DWORD Exception(DWORD id, EXCEPTION_DEBUG_INFO const& info)
+    {
+        auto const code = info.ExceptionRecord.ExceptionCode;
+        if (code == EXCEPTION_BREAKPOINT && initialBreak) {
+            initialBreak = false;
+            return DBG_CONTINUE;
+        }
+        if (code != EXCEPTION_SINGLE_STEP || !info.dwFirstChance) return DBG_EXCEPTION_NOT_HANDLED;
+        auto const thread = threads.find(id);
+        auto const address = reinterpret_cast<uintptr_t>(info.ExceptionRecord.ExceptionAddress);
+        auto const slot = std::ranges::find(slots, address, &Breakpoint::address);
+        if (thread == threads.end() || slot == slots.end() || !address) return DBG_EXCEPTION_NOT_HANDLED;
+        CONTEXT context{};
+        context.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER | CONTEXT_DEBUG_REGISTERS;
+        if (!GetThreadContext(thread->second.get(), &context)) winrt::throw_last_error();
+        auto const point = slot->point;
+        switch (point) {
+        case Point::Window: SelectWindow(context, id); break;
+        case Point::LowerRoot: FilterRoot(context); break;
+        case Point::Draw: Draw(context); break;
+        case Point::Prepare: Prepare(context, id); break;
+        case Point::Restore: if (restoreThread == id) Restore(); break;
+        }
+        // Resume at the original instruction without triggering its execution breakpoint twice.
+        context.EFlags |= 0x10000;
+        SetRegisters(context);
+        if (!SetThreadContext(thread->second.get(), &context)) winrt::throw_last_error();
+        return DBG_CONTINUE;
+    }
+
+    bool PhoenixWindow(HWND candidate) const
+    {
+        DWORD owner{};
+        wchar_t name[32]{};
+        return candidate && GetWindowThreadProcessId(candidate, &owner) && owner == pid &&
+               GetClassNameW(candidate, name, static_cast<int>(std::size(name))) && std::wstring_view(name) == L"Zed::Window";
+    }
+
+    void SelectWindow(CONTEXT& context, DWORD caller)
+    {
+        auto const candidate = reinterpret_cast<HWND>(context.Rdi);
+        if (!PhoenixWindow(candidate)) return;
+        window = candidate;
+        hdrProtected = profile.hdr == HdrPolicy::Automatic && IsHdr(window);
+        translucent = lowerRoot && profile.material != Material::Solid && profile.hdr != HdrPolicy::Solid && !hdrProtected;
+        if (translucent) {
+            auto const stackField = context.Rbp + EmptyFrameHost;
+            auto const empty = UINT64_MAX;
+            if (!Write(process.get(), stackField, empty)) winrt::throw_last_error();
+            context.Rip = base + layout.withoutFrameHost;
+        }
+        Configure(true);
+        for (auto const& [id, thread] : threads) if (id != caller) ConfigureThread(thread.get());
+    }
+
+    void FilterRoot(CONTEXT& context)
+    {
+        HWND target{};
+        BOOL topmost{};
+        if (translucent && Read(process.get(), context.Rcx + CompositionHwnd, target) && target == window &&
+            Read(process.get(), context.Rcx + CompositionTopmost, topmost) && !topmost) {
+            context.Rdx = 0;
+            lowerHidden = true;
+        }
+    }
+
+    void Draw(CONTEXT& context)
+    {
+        HWND target{};
+        if (!Read(process.get(), context.Rcx + RendererWindow, target)) return;
+        if (!window && PhoenixWindow(target)) window = target;
+        if (!window || target != window) return;
+        renderer = context.Rcx;
+        if (translucent) context.R8 = 2;
+    }
+
+    void Prepare(CONTEXT const& context, DWORD id)
+    {
+        if (!renderer || context.Rdx != renderer || !context.R8 || !IsWindow(window)) return;
+        if (restoreAddress) Restore();
+        struct QuadList { uintptr_t address; size_t length; } list{};
+        if (!Read(process.get(), context.R8 + SceneQuadList, list) || !list.address || !list.length || list.length > 4096) return;
+        original.resize(list.length);
+        auto const bytes = original.size() * sizeof(SceneQuad);
+        SIZE_T read{};
+        if (!ReadProcessMemory(process.get(), reinterpret_cast<void*>(list.address), original.data(), bytes, &read) || read != bytes) return;
+        modified = original;
+        restored.resize(list.length);
+        auto const scale = std::max(GetDpiForWindow(window), 96u) / 96.0f;
+        if (!TintScene(modified, profile, scale, !translucent || !lowerHidden)) return;
+        restoreAddress = list.address;
+        restoreThread = id;
+        SIZE_T written{};
+        if (!WriteProcessMemory(process.get(), reinterpret_cast<void*>(list.address), modified.data(), bytes, &written) || written != bytes) {
+            Restore();
+            return;
+        }
+        colored = true;
+        renderedRevision = profileRevision;
+    }
+
+    void Restore() noexcept
+    {
+        if (!restoreAddress) return;
+        SIZE_T size{};
+        auto const bytes = original.size() * sizeof(SceneQuad);
+        auto* const remote = reinterpret_cast<void*>(restoreAddress);
+        if (ReadProcessMemory(process.get(), remote, restored.data(), bytes, &size) && size == bytes) {
+            bool dirty = false;
+            auto restoreField = [&dirty](auto& live, auto const& after, auto const& before) {
+                if (std::memcmp(&before, &after, sizeof(live)) != 0 && std::memcmp(&live, &after, sizeof(live)) == 0) {
+                    live = before;
+                    dirty = true;
+                }
+            };
+            for (size_t i = 0; i < original.size(); ++i) {
+                restoreField(restored[i].bounds, modified[i].bounds, original[i].bounds);
+                restoreField(restored[i].clip, modified[i].clip, original[i].clip);
+                restoreField(restored[i].color, modified[i].color, original[i].color);
+            }
+            if (dirty) WriteProcessMemory(process.get(), remote, restored.data(), bytes, &size);
+        }
+        restoreAddress = 0;
+    }
+
+    void Refresh()
+    {
+        auto const now = Clock::now();
+        if (now < nextRefresh) return;
+        nextRefresh = now + 50ms;
+        bool const first = colored && !reported;
+        if (auto const change = live.Read(); change && *change != profile) {
+            profile = *change;
+            ++profileRevision;
+            if (IsWindow(window)) RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_INTERNALPAINT);
+        }
+        if (now >= started + 30s && !colored && !reported) {
+            status(L"Waiting for a compatible Discord scene. Select Discord’s default dark theme.");
+            reported = true;
+        }
+        if (!colored || !IsWindow(window)) return;
+
+        bool const desiredSolid = profile.material == Material::Solid || profile.hdr == HdrPolicy::Solid;
+        bool const startedSolid = startProfile.material == Material::Solid || startProfile.hdr == HdrPolicy::Solid;
+        auto const material = desiredSolid == startedSolid ? profile.material : startProfile.material;
+        bool const apply = translucent && lowerHidden && !backdropFailed && (!framed || material != applied);
+        if (apply) {
+            try {
+                SetBackdrop(window, material, !framed);
+                framed = true;
+                applied = material;
+            } catch (winrt::hresult_error const&) {
+                backdropFailed = true;
+                status(L"Windows rejected the backdrop. The native palette remains active.");
+            }
+        }
+        bool const paletteApplied = renderedRevision != announcedRevision;
+        if (paletteApplied && (desiredSolid != startedSolid || profile.hdr != startProfile.hdr)) {
+            status(L"Palette updated. Reopen Discord to apply the new HDR or Solid mode.");
+        } else if (first || (apply && framed) || paletteApplied) {
+            if (framed) {
+                auto label = std::wstring(MaterialName(applied));
+                label.front() = static_cast<wchar_t>(towupper(label.front()));
+                status(label + (first ? L" active · Native renderer" : L" active · Live palette applied"));
+            } else if (hdrProtected) {
+                status(L"HDR protection active · Opaque palette");
+            } else {
+                status(L"Opaque palette active · Native renderer");
+            }
+        }
+        reported = true;
+        announcedRevision = renderedRevision;
+    }
+
+    PhoenixLayout layout;
+    CompositionProbe probe;
+    winrt::handle process, initialThread;
+    DWORD pid;
+    Profile profile, startProfile;
+    LiveProfile& live;
+    RenderStatus const& status;
+    uintptr_t base{}, lowerRoot{}, renderer{}, restoreAddress{};
+    DWORD restoreThread{};
+    HWND window{};
+    std::array<Breakpoint, 4> slots{};
+    std::unordered_map<DWORD, winrt::handle> threads;
+    std::vector<SceneQuad> original, modified, restored;
+    uint64_t profileRevision{1}, renderedRevision{}, announcedRevision{};
+    Material applied{Material::Solid};
+    bool initialBreak{true}, translucent{}, lowerHidden{}, hdrProtected{}, colored{}, framed{}, reported{}, backdropFailed{};
+    Clock::time_point started{Clock::now()}, nextRefresh{started};
+};
+
+}
+
+void RunPhoenix(std::filesystem::path const& executable, Profile const& initial, LiveProfile& live, RenderStatus const& status)
+{
+    auto const layout = FindPhoenixLayout(executable);
+    if (!layout.HasPalette()) {
+        RunWindowOnly(executable, initial, live, status);
+        return;
+    }
+
+    auto const probe = layout.windowEntry ? ProbeComposition() : CompositionProbe{};
+    SceneSession session(layout, probe, Start(executable, DEBUG_ONLY_THIS_PROCESS), initial, live, status);
+    session.Run();
+}
+
+}

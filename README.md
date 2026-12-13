@@ -23,17 +23,21 @@
 
 - Pick **Acrylic**, **Mica**, **Mica Alt**, or **Solid** in the WinUI 3 app.
 - Start with **Graphite**, **Ember**, **Glacier**, or **High contrast**. Set a color and opacity for each of the nine surfaces, including chat, the server rail, sidebars and composer.
-- Save the profile once. A Mica shortcut loads it each time Discord starts. An active session picks up saved palette changes.
+- Adjust a color, opacity or translucent backdrop and see the change in the current Discord window. **Save profile** keeps your edits for the next launch.
 - Use **Automatic** HDR protection to keep text readable. On HDR it applies your colors with opaque surfaces. **Allow translucency on HDR** is experimental.
 
 ## Quick start
 
-1. Install **Mica-Discord-Phoenix-Setup-x64.exe** from [GitHub Releases](https://github.com/GregVido/Mica-Discord-Phoenix/releases/latest). The installer includes WinUI and Python.
-2. Use **Windows 11 x64 (22H2 or later)**, **Discord Phoenix 2.0.101321 x64** in the default dark theme, and **x64 CDB** from [WinDbg or the Windows SDK](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/).
+1. Install **Mica-Discord-Phoenix-Setup-x64.exe** from [GitHub Releases](https://github.com/GregVido/Mica-Discord-Phoenix/releases/latest). It includes the native renderer and the WinUI runtime.
+2. Use **Windows 11 x64 (22H2 or later)** and the native Discord Phoenix client in the default dark theme. The native renderer needs no WinDbg, CDB or Python installation.
 3. Quit Discord from the notification area. Open **Mica Discord Phoenix Settings**, choose your look, and select **Save and open Discord**.
 4. Open Discord from **Discord with Mica** next time. In **Launch & updates**, you can add a desktop shortcut, use the standard Discord Start menu shortcut, or start themed Discord at Windows sign-in.
 
 The app applies your profile while Phoenix runs and keeps its installed files intact. Direct launches, including `discord://` links, can bypass the Mica shortcuts. If you enable Mica's sign-in option, turn off Discord's own sign-in launch to avoid duplicate launches.
+
+## Discord compatibility
+
+Each launch selects the most recent installed Phoenix version and checks its native rendering layout. Compatible builds can keep their colors and backdrops when a Discord update moves the renderer inside the executable. Mica has been tested with **Phoenix 2.0.101321 x64**. If Discord changes the renderer substantially, Mica uses the verified capabilities that remain. With **Window effects only**, a Windows backdrop can be set while Discord's own panels may stay opaque. Private renderer changes may need a Mica update.
 
 ## Updates
 
@@ -45,13 +49,12 @@ The app checks GitHub Releases when settings open. To install a newer version, o
 | --- | --- |
 | **HDR protection active** | Your palette is applied to opaque surfaces. Use an SDR display for the transparent backdrop. |
 | **Discord is already running** | Quit it from the notification area and reopen it through the Mica shortcut. |
-| **Unsupported Phoenix build** | The renderer supports **2.0.101321 x64**. Updates to Phoenix can change the rendering layout. |
-| **CDB is missing** | Install x64 WinDbg or the Windows SDK Debugging Tools and reopen the app. |
+| **Window effects only** | The newest installed build has a different renderer layout. Check for a Mica update. |
 | **Renderer stopped** | Select **Open profile and launch log folder** in **Launch & updates**. The files are in `%LOCALAPPDATA%\Mica Discord Phoenix`. |
 
 ## Build and release
 
-Use a Visual Studio 2026 Developer PowerShell with **Desktop development with C++** and a current Windows 11 SDK. A source build uses Python 3.11+ on `PATH` unless an embedded copy is placed beside the app.
+Use a Visual Studio 2026 Developer PowerShell with **Desktop development with C++** and a current Windows 11 SDK.
 
 ```powershell
 msbuild .\app\MicaDiscordPhoenix.vcxproj /restore /p:Configuration=Release /p:Platform=x64

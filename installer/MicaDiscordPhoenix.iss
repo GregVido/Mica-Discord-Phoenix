@@ -34,6 +34,12 @@ SolidCompression=yes
 [Files]
 Source: "{#AppSource}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
+[InstallDelete]
+Type: files; Name: "{app}\launch_phoenix_mica.py"
+Type: files; Name: "{app}\phoenix-style.js"
+Type: files; Name: "{app}\phoenix-composition.wds"
+Type: filesandordirs; Name: "{app}\python"
+
 [Icons]
 Name: "{group}\Mica Discord Phoenix Settings"; Filename: "{app}\MicaDiscordPhoenix.exe"
 Name: "{group}\Discord with Mica"; Filename: "{app}\MicaDiscordPhoenix.exe"; Parameters: "--discord"

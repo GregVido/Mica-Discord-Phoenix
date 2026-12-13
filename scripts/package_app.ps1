@@ -22,14 +22,14 @@ if (!$InnoCompiler) {
 }
 if (!(Test-Path -LiteralPath $InnoCompiler -PathType Leaf)) { throw 'Inno Setup 6 is required to package the app.' }
 
-$required = @('MicaDiscordPhoenix.exe', 'Microsoft.UI.Xaml.dll', 'logo-animated.gif', 'launch_phoenix_mica.py', 'phoenix-style.js', 'phoenix-composition.wds')
+$required = @('MicaDiscordPhoenix.exe', 'Microsoft.UI.Xaml.dll', 'logo-animated.gif')
 foreach ($file in $required) {
     if (!(Test-Path -LiteralPath (Join-Path $BuildDirectory $file) -PathType Leaf)) { throw "Build output is missing $file" }
 }
 
 $stage = Join-Path $OutputDirectory ('stage-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $stage | Out-Null
-Get-ChildItem -LiteralPath $BuildDirectory -Exclude '*.pdb','*.ilk','python' |
+Get-ChildItem -LiteralPath $BuildDirectory -Exclude '*.pdb','*.ilk','*.py','*.wds','phoenix-style.js','python' |
     Copy-Item -Destination $stage -Recurse
 
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -43,18 +43,6 @@ if (!$redist) { throw 'The Visual C++ redistributable directory was not found.' 
 $crt = Get-ChildItem -LiteralPath (Join-Path $redist.FullName 'x64') -Directory -Filter 'Microsoft.VC*.CRT' | Select-Object -First 1
 if (!$crt) { throw 'The x64 Visual C++ runtime DLLs are missing.' }
 Get-ChildItem -LiteralPath $crt.FullName -File -Filter '*.dll' | Copy-Item -Destination $stage
-
-$pythonZip = Join-Path $OutputDirectory 'python-3.13.17-embed-amd64.zip'
-$expected = '9E35319BFFEDAB8B36AD44D8F377CB4F1733BCEC257A0B6D04D94F01486DDB38'
-if (!(Test-Path -LiteralPath $pythonZip)) {
-    Invoke-WebRequest -Uri 'https://www.python.org/ftp/python/3.13.17/python-3.13.17-embed-amd64.zip' -OutFile $pythonZip
-}
-if ((Get-FileHash -LiteralPath $pythonZip -Algorithm SHA256).Hash -ne $expected) {
-    throw "The embedded Python checksum is invalid. File: $pythonZip"
-}
-Expand-Archive -LiteralPath $pythonZip -DestinationPath (Join-Path $stage 'python')
-& (Join-Path $stage 'python\python.exe') (Join-Path $stage 'launch_phoenix_mica.py') --help
-if ($LASTEXITCODE) { throw 'Embedded Python could not start the renderer helper.' }
 
 $setup = Join-Path $repo 'installer\MicaDiscordPhoenix.iss'
 & $InnoCompiler '/Qp' "/DAppVersion=$version" "/DAppSource=$stage" "/O$OutputDirectory" $setup

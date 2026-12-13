@@ -42,12 +42,12 @@ jobs:
           if (!$msbuild) { throw 'MSBuild was not found' }
           & $msbuild app/MicaDiscordPhoenix.vcxproj /restore /m /p:Configuration=Release /p:Platform=x64 /v:minimal
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Test the renderer profiles
+          & $msbuild tests/NativeRendererTests.vcxproj /m /p:Configuration=Release /p:Platform=x64 /v:minimal
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Test the native renderer and relocated signatures
         shell: pwsh
         run: |
-          python -B -m unittest discover -s tests
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          node tests/scene.test.js
+          ./tests/bin/x64/Release/NativeRendererTests.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Package the Windows installer
         shell: pwsh

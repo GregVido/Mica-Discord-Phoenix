@@ -1,4 +1,5 @@
 #include "Launcher.h"
+#include "Profile.h"
 #include "Updates.h"
 #include "Version.h"
 
@@ -19,7 +20,6 @@
 #include <winrt/Microsoft.UI.Xaml.Media.h>
 #include <winrt/Microsoft.UI.Xaml.XamlTypeInfo.h>
 #include <winrt/Microsoft.UI.Xaml.h>
-#include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.UI.ViewManagement.h>
 
@@ -27,7 +27,6 @@
 #include <array>
 #include <cmath>
 #include <chrono>
-#include <fstream>
 #include <string_view>
 
 namespace {
@@ -35,40 +34,26 @@ namespace {
 using namespace winrt;
 using namespace Microsoft::UI::Xaml;
 using namespace Microsoft::UI::Xaml::Controls;
-using namespace Windows::Data::Json;
 using namespace std::chrono_literals;
 
 constexpr auto Title = L"Mica Discord Phoenix";
-constexpr std::array Materials{ L"acrylic", L"mica", L"mica-alt", L"solid" };
+constexpr std::array Materials{ mica::Material::Acrylic, mica::Material::Mica, mica::Material::MicaAlt, mica::Material::Solid };
 constexpr std::array MaterialLabels{ L"Acrylic", L"Mica", L"Mica Alt", L"Solid" };
-constexpr std::array HdrOptions{ L"auto", L"solid", L"experimental" };
+constexpr std::array HdrOptions{ mica::HdrPolicy::Automatic, mica::HdrPolicy::Solid, mica::HdrPolicy::Experimental };
 
 struct SurfaceStyle {
     wchar_t const* color;
     int opacity;
 };
 
-struct SurfaceDefinition {
-    wchar_t const* key;
-    wchar_t const* label;
-    SurfaceStyle style;
-};
-
-constexpr SurfaceDefinition Surfaces[]{
-    {L"Window", L"Window base", {L"#17131B", 28}},
-    {L"Title", L"Title bar and header", {L"#211923", 48}},
-    {L"Servers", L"Server rail", {L"#1D1620", 46}},
-    {L"Channels", L"Channels and DMs", {L"#211923", 48}},
-    {L"Chat", L"Main content", {L"#241B26", 52}},
-    {L"Members", L"Members and profile", {L"#211923", 60}},
-    {L"Composer", L"Message composer", {L"#302435", 80}},
-    {L"Account", L"Account and voice controls", {L"#2C2231", 76}},
-    {L"Controls", L"Cards and controls", {L"#382A3B", 88}},
+constexpr std::array<wchar_t const*, mica::AreaCount> SurfaceLabels{
+    L"Window base", L"Title bar and header", L"Server rail", L"Channels and DMs", L"Main content",
+    L"Members and profile", L"Message composer", L"Account and voice controls", L"Cards and controls",
 };
 
 struct Preset {
     wchar_t const* name;
-    SurfaceStyle styles[std::size(Surfaces)];
+    SurfaceStyle styles[mica::AreaCount];
 };
 
 constexpr Preset Presets[]{
@@ -110,11 +95,7 @@ Button Action(hstring const& label, Handler handler)
 
 Windows::UI::Color Color(std::wstring_view hex)
 {
-    if (hex.size() != 7 || hex[0] != L'#' ||
-        hex.find_first_not_of(L"0123456789ABCDEFabcdef", 1) != std::wstring_view::npos) {
-        throw hresult_error(E_INVALIDARG, L"Invalid RGB color.");
-    }
-    auto const rgb = std::stoul(std::wstring(hex.substr(1)), nullptr, 16);
+    auto const rgb = mica::ParseRgb(hex);
     return {255, static_cast<uint8_t>(rgb >> 16), static_cast<uint8_t>(rgb >> 8), static_cast<uint8_t>(rgb)};
 }
 
@@ -182,6 +163,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
     ToggleSwitch startup;
     ToggleSwitch redirect;
     Microsoft::UI::Dispatching::DispatcherQueueTimer sessionTimer{nullptr};
+    Microsoft::UI::Dispatching::DispatcherQueueTimer liveTimer{nullptr};
     std::optional<mica::Update> update;
     bool animate = Windows::UI::ViewManagement::UISettings().AnimationsEnabled();
     bool closed{};
@@ -193,7 +175,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         Slider opacity;
         TextBlock percentage;
     };
-    std::array<SurfaceRow, std::size(Surfaces)> rows;
+    std::array<SurfaceRow, mica::AreaCount> rows;
 
     SettingsWindow()
     {
@@ -306,6 +288,10 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         auto paletteTitle = Text(L"Surface colors and opacity", 18);
         paletteTitle.FontWeight({600});
         palette.Children().Append(paletteTitle);
+        auto liveHint = Text(L"Edits preview live in Discord. Save the profile to keep them for the next launch.", 13);
+        liveHint.Foreground(Brush(L"#D2BDC9"));
+        liveHint.Margin({0, 0, 0, 5});
+        palette.Children().Append(liveHint);
         for (size_t i = 0; i < rows.size(); ++i) palette.Children().Append(BuildRow(i));
         auto paletteCard = Card(palette);
         appearancePage.Children().Append(paletteCard);
@@ -410,6 +396,12 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         window.Content(root);
         LoadDefaults();
         Run([this] { Load(); });
+        liveTimer = window.DispatcherQueue().CreateTimer();
+        liveTimer.Interval(40ms);
+        liveTimer.IsRepeating(false);
+        liveTimer.Tick([this](auto const&, auto const&) { mica::SendLiveProfile(CurrentProfile()); });
+        materials.SelectionChanged([this](auto const&, auto const&) { QueueLive(); });
+        hdr.SelectionChanged([this](auto const&, auto const&) { QueueLive(); });
         preset.SelectionChanged([this, paletteCard](auto const&, auto const&) {
             auto const selected = preset.SelectedIndex();
             if (selected < 1) return;
@@ -418,7 +410,8 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
                 SetStyle(i, style.color, style.opacity);
             }
             Reveal(paletteCard, animate);
-            SetStatus(L"Palette loaded. Save it to use it on the next launch.", InfoBarSeverity::Informational);
+            QueueLive();
+            SetStatus(L"Palette ready. Save it to use it on the next launch.", InfoBarSeverity::Informational);
         });
         sessionTimer = window.DispatcherQueue().CreateTimer();
         sessionTimer.Interval(900ms);
@@ -428,6 +421,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         window.Closed([this](auto const&, auto const&) {
             closed = true;
             sessionTimer.Stop();
+            liveTimer.Stop();
         });
     }
 
@@ -441,7 +435,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
     StackPanel BuildRow(size_t i)
     {
         auto row = Horizontal(12);
-        auto label = Text(Surfaces[i].label);
+        auto label = Text(SurfaceLabels[i]);
         label.Width(184);
         label.VerticalAlignment(VerticalAlignment::Center);
         auto& controls = rows[i];
@@ -451,19 +445,21 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         Flyout palette;
         palette.Content(controls.picker);
         controls.swatch.Flyout(palette);
-        Automation::AutomationProperties::SetName(controls.swatch, std::wstring(Surfaces[i].label) + L" color");
+        Automation::AutomationProperties::SetName(controls.swatch, std::wstring(SurfaceLabels[i]) + L" color");
         controls.opacity.Minimum(0);
         controls.opacity.Maximum(100);
         controls.opacity.StepFrequency(1);
         controls.opacity.Width(230);
-        Automation::AutomationProperties::SetName(controls.opacity, std::wstring(Surfaces[i].label) + L" opacity");
+        Automation::AutomationProperties::SetName(controls.opacity, std::wstring(SurfaceLabels[i]) + L" opacity");
         controls.percentage.Width(44);
         controls.percentage.VerticalAlignment(VerticalAlignment::Center);
         controls.picker.ColorChanged([this, i](auto const&, auto const& args) {
             SetSwatch(i, args.NewColor());
+            QueueLive();
         });
         controls.opacity.ValueChanged([this, i](auto const&, auto const& args) {
             SetPercentage(i, args.NewValue());
+            QueueLive();
         });
         row.Children().Append(label);
         row.Children().Append(controls.swatch);
@@ -505,63 +501,52 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
     void LoadDefaultPalette()
     {
         preset.SelectedIndex(0);
+        constexpr mica::Profile defaults;
         for (size_t i = 0; i < rows.size(); ++i) {
-            auto const style = Surfaces[i].style;
-            SetStyle(i, style.color, style.opacity);
+            auto const style = defaults.palette[i];
+            SetStyle(i, mica::FormatRgb(style.rgb), style.opacity);
         }
     }
 
     void Load()
     {
-        auto const path = mica::AppData() / L"profile.json";
-        if (!std::filesystem::exists(path)) return;
-        std::ifstream input(path, std::ios::binary);
-        if (!input) throw hresult_error(E_FAIL, L"The saved profile could not be opened.");
-        std::string bytes((std::istreambuf_iterator<char>(input)), {});
-        if (bytes.starts_with("\xef\xbb\xbf")) bytes.erase(0, 3);
-        auto const profile = JsonObject::Parse(to_hstring(bytes));
-        auto backdrop = profile.GetNamedString(L"backdrop", L"acrylic");
-        auto hdrMode = profile.GetNamedString(L"hdr", L"auto");
+        auto const profile = mica::LoadProfile(mica::AppData() / L"profile.json");
         for (size_t i = 0; i < Materials.size(); ++i) {
-            if (backdrop == Materials[i]) materials.SelectedIndex(static_cast<int>(i));
+            if (profile.material == Materials[i]) materials.SelectedIndex(static_cast<int>(i));
         }
         for (size_t i = 0; i < HdrOptions.size(); ++i) {
-            if (hdrMode == HdrOptions[i]) hdr.SelectedIndex(static_cast<int>(i));
+            if (profile.hdr == HdrOptions[i]) hdr.SelectedIndex(static_cast<int>(i));
         }
-        auto const surfaces = profile.GetNamedObject(L"areas", JsonObject());
         for (size_t i = 0; i < rows.size(); ++i) {
-            auto const surface = surfaces.GetNamedObject(Surfaces[i].key, JsonObject());
-            auto const color = surface.GetNamedString(L"color", Surfaces[i].style.color);
-            auto const opacity = surface.GetNamedNumber(L"opacity", Surfaces[i].style.opacity);
-            SetStyle(i, color, std::clamp(opacity, 0.0, 100.0));
+            auto const area = profile.palette[i];
+            SetStyle(i, mica::FormatRgb(area.rgb), area.opacity);
         }
+    }
+
+    mica::Profile CurrentProfile() const
+    {
+        mica::Profile profile;
+        profile.material = Materials.at(materials.SelectedIndex());
+        profile.hdr = HdrOptions.at(hdr.SelectedIndex());
+        for (size_t i = 0; i < rows.size(); ++i) {
+            auto const color = rows[i].picker.Color();
+            auto const rgb = (static_cast<uint32_t>(color.R) << 16) | (static_cast<uint32_t>(color.G) << 8) | color.B;
+            profile.palette[i] = {rgb, static_cast<uint32_t>(std::lround(rows[i].opacity.Value()))};
+        }
+        return profile;
+    }
+
+    void QueueLive()
+    {
+        if (!liveTimer || materials.SelectedIndex() < 0 || hdr.SelectedIndex() < 0) return;
+        if (!liveTimer.IsRunning()) liveTimer.Start();
     }
 
     void Save()
     {
-        JsonObject profile;
-        profile.SetNamedValue(L"backdrop", JsonValue::CreateStringValue(Materials.at(materials.SelectedIndex())));
-        profile.SetNamedValue(L"hdr", JsonValue::CreateStringValue(HdrOptions.at(hdr.SelectedIndex())));
-        JsonObject surfaces;
-        for (size_t i = 0; i < rows.size(); ++i) {
-            JsonObject surface;
-            surface.SetNamedValue(L"color", JsonValue::CreateStringValue(Hex(rows[i].picker.Color())));
-            surface.SetNamedValue(L"opacity", JsonValue::CreateNumberValue(std::lround(rows[i].opacity.Value())));
-            surfaces.SetNamedValue(Surfaces[i].key, surface);
-        }
-        profile.SetNamedValue(L"areas", surfaces);
-        auto const directory = mica::AppData();
-        std::filesystem::create_directories(directory);
-        auto const file = directory / L"profile.json";
-        auto const pending = directory / (L"profile-" + std::to_wstring(GetCurrentProcessId()) + L".tmp");
-        std::ofstream output(pending, std::ios::binary | std::ios::trunc);
-        output << to_string(profile.Stringify()) << '\n';
-        output.close();
-        if (!output || !MoveFileExW(pending.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-            std::error_code ignored;
-            std::filesystem::remove(pending, ignored);
-            throw hresult_error(E_FAIL, L"The profile could not be saved.");
-        }
+        auto const profile = CurrentProfile();
+        mica::SaveProfile(mica::AppData() / L"profile.json", profile);
+        mica::SendLiveProfile(profile);
     }
 
     void SetStatus(hstring const& message, InfoBarSeverity severity)

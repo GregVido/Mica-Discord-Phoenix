@@ -46,7 +46,7 @@ The app checks GitHub Releases when settings open. To install a newer version, o
 
 ## Build and release
 
-Use a Visual Studio Developer PowerShell with **Desktop development with C++** and a current Windows 11 SDK. A source build uses Python 3.11+ on `PATH` unless an embedded copy is placed beside the app.
+Use a Visual Studio 2026 Developer PowerShell with **Desktop development with C++** and a current Windows 11 SDK. A source build uses Python 3.11+ on `PATH` unless an embedded copy is placed beside the app.
 
 ```powershell
 msbuild .\app\MicaDiscordPhoenix.vcxproj /restore /p:Configuration=Release /p:Platform=x64

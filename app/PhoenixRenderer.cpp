@@ -10,10 +10,14 @@
 
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <cwctype>
+#include <mutex>
 #include <optional>
+#include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace mica {
@@ -128,6 +132,67 @@ void SetBackdrop(HWND window, Material material, bool extend)
     auto const value = static_cast<DWM_SYSTEMBACKDROP_TYPE>(material);
     winrt::check_hresult(DwmSetWindowAttribute(window, DWMWA_SYSTEMBACKDROP_TYPE, &value, sizeof(value)));
 }
+
+// Some window APIs send synchronous messages. The debug loop must be able to resume
+// the target while such a window operation is in progress.
+class WindowEffects {
+public:
+    struct Result { Material material; bool success; };
+
+    void Submit(HWND window, std::optional<Material> material, bool repaint)
+    {
+        {
+            std::scoped_lock lock(mutex);
+            if (!pending || pending->window != window) pending = Work{window, std::nullopt, false};
+            if (material) pending->material = material;
+            pending->repaint |= repaint;
+        }
+        ready.notify_one();
+    }
+
+    std::optional<Result> TakeResult()
+    {
+        std::scoped_lock lock(mutex);
+        return std::exchange(result, std::nullopt);
+    }
+
+private:
+    struct Work { HWND window; std::optional<Material> material; bool repaint; };
+
+    void Run(std::stop_token stop)
+    {
+        HWND extended{};
+        for (;;) {
+            std::unique_lock lock(mutex);
+            if (!ready.wait(lock, stop, [this] { return pending.has_value(); }) || stop.stop_requested()) return;
+            auto const job = *pending;
+            pending.reset();
+            lock.unlock();
+            if (!IsWindow(job.window)) continue;
+            std::optional<Result> finished;
+            if (job.material) {
+                try {
+                    SetBackdrop(job.window, *job.material, job.window != extended);
+                    extended = job.window;
+                    finished = Result{*job.material, true};
+                } catch (winrt::hresult_error const&) {
+                    finished = Result{*job.material, false};
+                }
+            }
+            if (job.repaint) RedrawWindow(job.window, nullptr, nullptr, RDW_INVALIDATE | RDW_INTERNALPAINT);
+            if (finished) {
+                lock.lock();
+                result = finished;
+            }
+        }
+    }
+
+    std::mutex mutex;
+    std::condition_variable_any ready;
+    std::optional<Work> pending;
+    std::optional<Result> result;
+    std::jthread thread{[this](std::stop_token stop) { Run(stop); }};
+};
 
 struct WindowSearch { DWORD pid; HWND window{}; };
 
@@ -431,7 +496,7 @@ private:
         if (auto const change = live.Read(); change && *change != profile) {
             profile = *change;
             ++profileRevision;
-            if (IsWindow(window)) RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_INTERNALPAINT);
+            if (IsWindow(window)) effects.Submit(window, std::nullopt, true);
         }
         if (now >= started + 30s && !colored && !reported) {
             status(L"Waiting for a compatible Discord scene. Select Discord’s default dark theme.");
@@ -442,21 +507,24 @@ private:
         bool const desiredSolid = profile.material == Material::Solid || profile.hdr == HdrPolicy::Solid;
         bool const startedSolid = startProfile.material == Material::Solid || startProfile.hdr == HdrPolicy::Solid;
         auto const material = desiredSolid == startedSolid ? profile.material : startProfile.material;
-        bool const apply = translucent && lowerHidden && !backdropFailed && (!framed || material != applied);
-        if (apply) {
-            try {
-                SetBackdrop(window, material, !framed);
+        auto const completion = effects.TakeResult();
+        if (completion) {
+            if (completion->success) {
                 framed = true;
-                applied = material;
-            } catch (winrt::hresult_error const&) {
+                applied = completion->material;
+            } else {
                 backdropFailed = true;
                 status(L"Windows rejected the backdrop. The native palette remains active.");
             }
         }
+        if (translucent && lowerHidden && !backdropFailed && requested != material) {
+            requested = material;
+            effects.Submit(window, material, false);
+        }
         bool const paletteApplied = renderedRevision != announcedRevision;
         if (paletteApplied && (desiredSolid != startedSolid || profile.hdr != startProfile.hdr)) {
             status(L"Palette updated. Reopen Discord to apply the new HDR or Solid mode.");
-        } else if (first || (apply && framed) || paletteApplied) {
+        } else if (first || (completion && completion->success) || paletteApplied) {
             if (framed) {
                 auto label = std::wstring(MaterialName(applied));
                 label.front() = static_cast<wchar_t>(towupper(label.front()));
@@ -478,6 +546,7 @@ private:
     Profile profile, startProfile;
     LiveProfile& live;
     RenderStatus const& status;
+    WindowEffects effects;
     uintptr_t base{}, lowerRoot{}, renderer{}, restoreAddress{};
     DWORD restoreThread{};
     HWND window{};
@@ -486,6 +555,7 @@ private:
     std::vector<SceneQuad> original, modified, restored;
     uint64_t profileRevision{1}, renderedRevision{}, announcedRevision{};
     Material applied{Material::Solid};
+    std::optional<Material> requested;
     bool initialBreak{true}, translucent{}, lowerHidden{}, hdrProtected{}, colored{}, framed{}, reported{}, backdropFailed{};
     Clock::time_point started{Clock::now()}, nextRefresh{started};
 };

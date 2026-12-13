@@ -37,7 +37,7 @@ The app applies your profile while Phoenix runs and keeps its installed files in
 
 ## Discord compatibility
 
-Each launch selects the most recent installed Phoenix version and checks its native rendering layout. Compatible builds can keep their colors and backdrops when a Discord update moves the renderer inside the executable. Mica has been tested with **Phoenix 2.0.101321 x64**. If Discord changes the renderer substantially, Mica uses the verified capabilities that remain. With **Window effects only**, a Windows backdrop can be set while Discord's own panels may stay opaque. Private renderer changes may need a Mica update.
+Each launch selects the most recent installed Phoenix version and checks its native rendering layout. Compatible builds can keep their colors and backdrops when a Discord update moves the renderer inside the executable. Mica has been tested with **Phoenix 2.0.101321 x64**. A read-only check of **Canary 2.0.101582** found a different renderer layout. With **Window effects only**, a Windows backdrop can be set while Discord's own panels may stay opaque. Private renderer changes may need a Mica update.
 
 ## Updates
 

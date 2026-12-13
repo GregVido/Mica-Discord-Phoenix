@@ -8,11 +8,13 @@ Windows 11 backdrops and adjustable surface colors for the native Discord Phoeni
 
 ## Backdrop previews
 
-These are captures of Phoenix with account details, avatars, servers, contacts, and conversation content blurred.
+![Discord Phoenix with an Acrylic backdrop and the desktop visible around the window](assets/preview-acrylic.jpg)
 
-| Acrylic | Mica | Mica Alt |
-| --- | --- | --- |
-| ![Acrylic in Phoenix](assets/preview-acrylic.jpg) | ![Mica in Phoenix](assets/preview-mica.jpg) | ![Mica Alt in Phoenix](assets/preview-mica-alt.jpg) |
+**Acrylic** in the demo group. The capture shows the wallpaper around the window so you can compare it with the backdrop inside Phoenix. The server and direct-message lists are blurred.
+
+| Mica | Mica Alt |
+| --- | --- |
+| ![Mica in Phoenix](assets/preview-mica.jpg) | ![Mica Alt in Phoenix](assets/preview-mica-alt.jpg) |
 
 ## What you can customize
 

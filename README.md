@@ -4,7 +4,7 @@
 
 # Mica Discord Phoenix
 
-Windows 11 backdrops and adjustable surface colors for the native Discord Phoenix client. The mod targets Phoenix **2.0.101321 x64** on the supported DirectComposition build. Use Discord's default dark appearance.
+Windows 11 backdrops and adjustable surface colors for the native Discord Phoenix client. The WinUI app and Windhawk mod target Phoenix **2.0.101321 x64** on the supported DirectComposition build. Use Discord's default dark appearance.
 
 ## Backdrop previews
 
@@ -24,6 +24,25 @@ Windows 11 backdrops and adjustable surface colors for the native Discord Phoeni
 - **HDR text protection** defaults to **Automatic**. On a display reporting HDR, Phoenix uses its opaque rendering so the text stays readable. **Always use solid rendering** applies that policy on every display. **Allow translucency on HDR** retains the backdrop and is experimental. The default palette uses darker, more opaque surfaces for contrast.
 
 The mod edits background shapes, and Discord still chooses the colors of text, links, avatars and attachments. Opacity is per surface. Where layers overlap, their opacity combines. The renderer exposes geometry and colors, so area rules are tuned for this build and some views, including custom themes and pop-outs, may keep Discord's own styling.
+
+## Use the WinUI app without Windhawk
+
+The C++ WinUI 3 app stores your profile in `%LOCALAPPDATA%\Mica Discord Phoenix\profile.json`. Select a backdrop, pick a palette or adjust each surface, and choose **Save and open Discord**. For later launches, use **Create desktop and Start menu shortcuts**. The shortcuts read your saved profile each time and apply it as the native client starts.
+
+- **Use the Discord shortcut in my Start menu** redirects the standard per-user Discord shortcut to Mica. Turn the option off to restore the backed-up shortcut. Use the dedicated Mica shortcut if yours has a custom target.
+- **Open themed Discord when I sign in to Windows** adds a shortcut to your Startup folder. If you enable it, turn off Discord's own Windows startup option to avoid starting two copies.
+- Apps and `discord://` links that launch Discord directly bypass the Mica shortcuts. If Phoenix is already open from a different launcher, quit it from the notification area first.
+- **Save profile** updates the colors, opacity, and translucent backdrop in an active Mica session. Restart Discord to switch to or from Solid, or to change the HDR policy.
+
+The app runs the existing rendering helper with Python 3.11+ on `PATH` and x64 CDB from WinDbg or the Windows SDK. On HDR, **Automatic** uses the opaque fallback to keep text readable. The helper edits the running process and leaves the Discord installation intact. Use either this launcher or the Windhawk mod for a given process. The launcher checks the newest installed Phoenix build and reports an error for an unsupported version. If a launch fails, see `%LOCALAPPDATA%\Mica Discord Phoenix\launch.log`.
+
+Build the unpackaged x64 app from a Developer PowerShell for Visual Studio 2022 or newer with **Desktop development with C++** and a current Windows 11 SDK. MSBuild restores the Windows App SDK through NuGet.
+
+```powershell
+msbuild .\app\MicaDiscordPhoenix.vcxproj /restore /p:Configuration=Release /p:Platform=x64
+```
+
+Open `app\bin\x64\Release\MicaDiscordPhoenix.exe`. Keep the output directory together because it contains the WinUI runtime and the renderer files. Disable any startup or shortcut redirection options before moving or deleting the app.
 
 ## Install locally in Windhawk
 

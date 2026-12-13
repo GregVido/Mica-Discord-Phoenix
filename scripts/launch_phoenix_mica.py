@@ -295,13 +295,25 @@ def wait_for_render(events, stop):
 
 
 def resolve_phoenix(path):
-    phoenix = path or (
-        Path.home() / "AppData" / "Local" / "Discord" / "phoenix-2.0.101321" / "Discord.exe"
-    )
+    phoenix = path
+    if phoenix is None:
+        local = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+        discord = local / "Discord"
+        builds = []
+        for folder in discord.glob("phoenix-*"):
+            match = re.fullmatch(r"phoenix-(\d+)\.(\d+)\.(\d+)", folder.name)
+            executable = folder / "Discord.exe"
+            if match and executable.is_file():
+                version = tuple(map(int, match.groups()))
+                builds.append((version, executable))
+        if not builds:
+            raise FileNotFoundError(f"No installed Discord Phoenix build was found in {discord}.")
+        _, phoenix = max(builds, key=lambda build: build[0])
     phoenix = phoenix.resolve(strict=True)
     with phoenix.open("rb") as binary:
         if hashlib.file_digest(binary, "sha256").hexdigest() != PHOENIX_HASH:
-            raise ValueError("This launcher only supports the verified Phoenix build 2.0.101321.")
+            raise ValueError(f"Unsupported Phoenix build in {phoenix.parent.name}. "
+                             "This launcher supports Phoenix 2.0.101321 x64.")
     return phoenix
 
 
@@ -379,21 +391,56 @@ def wait_for_exit(process, stop):
         pass
 
 
+def load_profile(path):
+    if path.exists():
+        return normalize(json.loads(path.read_text(encoding="utf-8-sig")))
+    return defaults()
+
+
+def watch_profile(path, settings, stop, changes):
+    active = settings
+    last_modified = None
+    while not stop.wait(0.25):
+        try:
+            modified = path.stat().st_mtime_ns
+            if modified == last_modified:
+                continue
+            incoming = load_profile(path)
+            last_modified = modified
+        except (OSError, ValueError):
+            continue
+        if incoming != active:
+            changes.put(incoming)
+            active = incoming
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--backdrop", choices=BACKDROPS, help="Run without opening the settings panel")
+    parser.add_argument("--launch", action="store_true", help="Launch using the saved profile")
+    parser.add_argument("--profile", type=Path, default=PROFILE, help="Path to a palette profile")
+    parser.add_argument("--watch-profile", action="store_true", help="Apply saved palette changes in a running preview")
     parser.add_argument("--hdr", choices=("auto", "solid", "experimental"))
     parser.add_argument("--cdb", type=Path, help="Path to cdb.exe from WinDbg or the SDK")
     parser.add_argument("--phoenix", type=Path, help="Path to Discord.exe 2.0.101321")
     args = parser.parse_args()
-    settings = defaults()
-    if PROFILE.exists():
-        settings = normalize(json.loads(PROFILE.read_text(encoding="utf-8")))
+    if args.watch_profile and (not args.launch or args.hdr or args.backdrop):
+        parser.error("--watch-profile requires --launch and no overrides")
+    settings = load_profile(args.profile)
     if args.hdr:
         settings["hdr"] = args.hdr
     if args.backdrop:
         settings["backdrop"] = args.backdrop
-        return run_preview(args, settings, Event(), lambda message: print(message, flush=True))
+    if args.launch or args.backdrop:
+        stop = Event()
+        changes = None
+        if args.watch_profile:
+            changes = Queue()
+            Thread(target=watch_profile, args=(args.profile, settings, stop, changes), daemon=True).start()
+        try:
+            return run_preview(args, settings, stop, lambda message: print(message, flush=True), changes)
+        finally:
+            stop.set()
 
     from settings_ui import open_settings
     open_settings(args, settings)

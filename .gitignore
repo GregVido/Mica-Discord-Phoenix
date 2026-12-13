@@ -1,3 +1,6 @@
 /local-profile.json
 __pycache__/
 *.pyc
+/app/bin/
+/app/obj/
+/app/.vs/

@@ -8,7 +8,7 @@ from threading import Event, Thread
 import tkinter as tk
 from tkinter import colorchooser, filedialog, ttk
 
-from launch_phoenix_mica import AREAS, PROFILE, PROJECT, atomic_json, defaults, run_preview
+from launch_phoenix_mica import AREAS, PROJECT, atomic_json, defaults, run_preview
 
 
 BACKDROP_LABELS = {"acrylic": "Acrylic", "mica": "Mica", "mica-alt": "Mica Alt", "solid": "Solid"}
@@ -223,8 +223,8 @@ class SettingsPanel:
 
     def save(self):
         try:
-            atomic_json(PROFILE, self.config())
-            self.status.set("Saved local-profile.json.")
+            atomic_json(self.args.profile, self.config())
+            self.status.set(f"Saved {self.args.profile.name}.")
         except OSError as error:
             self.status.set(str(error))
 

@@ -10,7 +10,7 @@ Windows 11 backdrops and adjustable surface colors for the native Discord Phoeni
 
 ![Discord Phoenix with an Acrylic backdrop and the desktop visible around the window](assets/preview-acrylic.jpg)
 
-**Acrylic** in the demo group. The capture shows the wallpaper around the window so you can compare it with the backdrop inside Phoenix. The server and direct-message lists are blurred.
+**Acrylic** in the demo group. All three captures show the wallpaper around the window so you can compare it with the backdrop inside Phoenix. The server and direct-message lists are blurred.
 
 | Mica | Mica Alt |
 | --- | --- |
@@ -72,7 +72,7 @@ python .\scripts\launch_phoenix_mica.py --backdrop acrylic --hdr experimental
 3. Add `@author` and `@github` to the metadata. The `@github` URL must match the GitHub account that opens the PR. Choose a license before submission. The catalog uses MIT when `@license` is absent.
 4. Open a PR against `main`, keep its template, and complete the **Mod authorship** section. Run `/ai-review` on the PR, address the feedback, and comment `/ready-for-reviewer` when it is ready for human review. See the [submission and update process](https://github.com/ramensoftware/windhawk-mods/wiki).
 
-The installed Windhawk renderer loads mod images from supported HTTPS hosts such as raw GitHub. Once the three redacted previews are available at a public raw GitHub URL, generate the source for Windhawk with their URLs in the **Backdrop previews** section. Pass the directory URL that ends at `assets` and an output path.
+The mod source includes the preview images in its embedded readme, using public raw GitHub URLs that Windhawk can load. If you host your own previews, generate a separate source file with your asset URLs by passing the public directory URL and an output path.
 
 ```powershell
 python .\scripts\embed_windhawk_previews.py "https://raw.githubusercontent.com/OWNER/REPOSITORY/main/assets" .\for-windhawk\mica-discord-phoenix.wh.cpp

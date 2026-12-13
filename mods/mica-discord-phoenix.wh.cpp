@@ -2,7 +2,7 @@
 // @id              mica-discord-phoenix
 // @name            Mica Discord Phoenix
 // @description     Acrylic, Mica and per-area background colors for Discord Phoenix
-// @version         0.3.0
+// @version         0.3.1
 // @include         *\phoenix-2.0.101321\Discord.exe
 // @architecture    x86-64
 // @compilerOptions -ldwmapi -ldxgi
@@ -33,8 +33,17 @@ the hooks from running against an unknown Phoenix or DirectComposition binary.
 ## Backdrop previews
 
 <!-- preview-gallery-start -->
-Acrylic, Mica and Mica Alt captures are included in the project's assets.
-The images have been redacted to hide account and conversation details.
+**Acrylic**
+
+![Acrylic backdrop in Phoenix with the desktop visible around the window](https://raw.githubusercontent.com/GregVido/Mica-Discord-Phoenix/main/assets/preview-acrylic.jpg)
+
+**Mica**
+
+![Mica backdrop in Phoenix with the desktop visible around the window](https://raw.githubusercontent.com/GregVido/Mica-Discord-Phoenix/main/assets/preview-mica.jpg)
+
+**Mica Alt**
+
+![Mica Alt backdrop in Phoenix with the desktop visible around the window](https://raw.githubusercontent.com/GregVido/Mica-Discord-Phoenix/main/assets/preview-mica-alt.jpg)
 <!-- preview-gallery-end -->
 */
 // ==/WindhawkModReadme==

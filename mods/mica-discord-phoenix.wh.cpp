@@ -32,7 +32,8 @@ the hooks from running against an unknown Phoenix or DirectComposition binary.
 
 ## Backdrop previews
 
-<!-- preview-gallery-start -->
+[preview-gallery-start]: # "Preview gallery begins"
+
 **Acrylic**
 
 ![Acrylic backdrop in Phoenix with the desktop visible around the window](https://raw.githubusercontent.com/GregVido/Mica-Discord-Phoenix/main/assets/preview-acrylic.jpg)
@@ -44,7 +45,8 @@ the hooks from running against an unknown Phoenix or DirectComposition binary.
 **Mica Alt**
 
 ![Mica Alt backdrop in Phoenix with the desktop visible around the window](https://raw.githubusercontent.com/GregVido/Mica-Discord-Phoenix/main/assets/preview-mica-alt.jpg)
-<!-- preview-gallery-end -->
+
+[preview-gallery-end]: # "Preview gallery ends"
 */
 // ==/WindhawkModReadme==
 

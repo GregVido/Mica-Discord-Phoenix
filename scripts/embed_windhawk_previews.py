@@ -25,9 +25,10 @@ def embed(base_url, source):
         f"![{label} backdrop in Phoenix with private data blurred]({base_url}/{filename})"
         for label, filename in PREVIEWS.items()
     )
-    section = rf"(<!-- preview-gallery-start -->)\n.*?\n(<!-- preview-gallery-end -->)"
-    updated, count = re.subn(section, lambda m: f"{m[1]}\n{gallery}\n{m[2]}",
-                             source, flags=re.DOTALL)
+    section = (r'(^\[preview-gallery-start\]: #[^\n]*)\n.*?'
+               r'(^\[preview-gallery-end\]: #[^\n]*)')
+    updated, count = re.subn(section, lambda m: f"{m[1]}\n\n{gallery}\n\n{m[2]}",
+                             source, flags=re.DOTALL | re.MULTILINE)
     if count != 1:
         raise ValueError("The Windhawk source needs exactly one preview gallery.")
     return updated

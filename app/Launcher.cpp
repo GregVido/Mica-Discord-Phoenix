@@ -288,10 +288,12 @@ int Render(DiscordChannel channel, Build const& build, DWORD pid = 0, PhoenixLay
     winrt::handle native{CreateEventW(nullptr, TRUE, FALSE, ChannelObject(channel, L"Native").c_str())};
     winrt::handle windowOnly{CreateEventW(nullptr, TRUE, FALSE, ChannelObject(channel, L"WindowOnly").c_str())};
     if (!native || !windowOnly) winrt::throw_last_error();
+    bool effectsApplied{};
     RenderStatus const status{[&](std::wstring_view message, RenderPhase phase) {
         output << winrt::to_string(message) << std::endl;
         if (phase == RenderPhase::Native) SetEvent(native.get());
         if (phase == RenderPhase::WindowOnly) SetEvent(windowOnly.get());
+        effectsApplied |= phase != RenderPhase::Pending;
     }};
     try {
         status(L"Checking rendering compatibility for " + build.image.parent_path().filename().native() + L"…");
@@ -302,9 +304,11 @@ int Render(DiscordChannel channel, Build const& build, DWORD pid = 0, PhoenixLay
     } catch (winrt::hresult_error const& error) {
         status(error.message());
         if (!pid) throw;
+        return effectsApplied ? 0 : 1;
     } catch (std::exception const& error) {
         status(winrt::to_hstring(error.what()));
         if (!pid) throw;
+        return effectsApplied ? 0 : 1;
     }
     return 0;
 }
@@ -469,6 +473,13 @@ void SetDirectLaunch(bool enabled)
     }
 }
 
+void EnsureDiscordMonitor()
+{
+    if (!DirectLaunchEnabled()) return;
+    winrt::handle watcher{OpenMutexW(SYNCHRONIZE, FALSE, WatchMutex)};
+    if (!watcher) OpenFile(Executable(), WatchArgument);
+}
+
 namespace {
 
 void WatchChannel(DiscordChannel channel, HANDLE stopped)
@@ -480,6 +491,9 @@ void WatchChannel(DiscordChannel channel, HANDLE stopped)
     bool enabled{};
     bool expectsPhoenix{};
     unsigned long lastPid{};
+    unsigned long retryPid{};
+    unsigned retries{};
+    auto retryAt = Clock::time_point{};
     path prepared;
     std::filesystem::file_time_type modified{};
     PhoenixLayout layout;
@@ -488,7 +502,11 @@ void WatchChannel(DiscordChannel channel, HANDLE stopped)
         if (now >= refresh) {
             if (!DirectLaunchEnabled()) return;
             auto const configured = EnabledChannels().at(static_cast<size_t>(channel));
-            if (configured != enabled) { enabled = configured; lastPid = 0; }
+            if (configured != enabled) {
+                enabled = configured;
+                lastPid = retryPid = 0;
+                retries = 0;
+            }
             refresh = now + (enabled ? 1000ms : 350ms);
             if (!enabled) { ResetEvent(ready.get()); continue; }
             try {
@@ -507,19 +525,27 @@ void WatchChannel(DiscordChannel channel, HANDLE stopped)
         }
         if (!enabled || ClientSession(channel)) continue;
         auto const running = FindRunning(channel, lastPid, expectsPhoenix);
-        if (!running.pid) continue;
+        if (!running.pid || (running.pid == retryPid && now < retryAt)) continue;
         winrt::handle session{CreateMutexW(nullptr, FALSE, ChannelObject(channel, L"Session").c_str())};
         if (GetLastError() == ERROR_ALREADY_EXISTS || !session) continue;
         winrt::handle anySession{CreateMutexW(nullptr, FALSE, SessionMutex)};
         if (!anySession) winrt::throw_last_error();
-        lastPid = running.pid;
         auto detected = PhoenixLayout{};
         if (running.build.native) {
             try {
                 detected = running.build.image == prepared ? layout : FindPhoenixLayout(running.build.image);
             } catch (std::exception const&) {}
         }
-        Render(channel, running.build, running.pid, detected);
+        auto const failed = Render(channel, running.build, running.pid, detected) != 0;
+        if (failed && (running.pid != retryPid || retries < 2)) {
+            if (running.pid != retryPid) retries = 0;
+            retryPid = running.pid;
+            retryAt = Clock::now() + 250ms * ++retries;
+        } else {
+            lastPid = running.pid;
+            retryPid = 0;
+            retries = 0;
+        }
         refresh = Clock::time_point{};
     }
 }

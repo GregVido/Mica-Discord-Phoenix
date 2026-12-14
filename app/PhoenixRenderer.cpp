@@ -157,7 +157,7 @@ bool SetBackdrop(HWND window, Backdrop backdrop, Backdrop const* previous, bool 
 // the target while such a window operation is in progress.
 class WindowEffects {
 public:
-    struct Result { Backdrop backdrop; bool success; bool appearanceAccepted; };
+    struct Result { HWND window; Backdrop backdrop; bool success; bool appearanceAccepted; };
 
     void Submit(HWND window, std::optional<Backdrop> backdrop, bool repaint)
     {
@@ -197,9 +197,9 @@ private:
                     auto const accepted = SetBackdrop(job.window, *job.backdrop, sameWindow ? &current : nullptr, !sameWindow);
                     extended = job.window;
                     current = *job.backdrop;
-                    finished = Result{*job.backdrop, true, accepted};
+                    finished = Result{job.window, *job.backdrop, true, accepted};
                 } catch (winrt::hresult_error const&) {
-                    finished = Result{*job.backdrop, false, false};
+                    finished = Result{job.window, *job.backdrop, false, false};
                 }
             }
             if (job.repaint) {
@@ -229,7 +229,13 @@ private:
     std::jthread thread{[this](std::stop_token stop) { Run(stop); }};
 };
 
-struct WindowSearch { DWORD pid; HWND window{}; };
+bool IsPhoenixWindow(HWND window)
+{
+    wchar_t name[32]{};
+    return GetClassNameW(window, name, static_cast<int>(std::size(name))) && std::wstring_view(name) == L"Zed::Window";
+}
+
+struct WindowSearch { DWORD pid; HWND window{}; bool phoenix{}; };
 
 BOOL CALLBACK FindWindowForPid(HWND window, LPARAM parameter)
 {
@@ -237,6 +243,7 @@ BOOL CALLBACK FindWindowForPid(HWND window, LPARAM parameter)
     DWORD pid{};
     GetWindowThreadProcessId(window, &pid);
     if (pid != search.pid || !IsWindowVisible(window) || GetWindow(window, GW_OWNER)) return TRUE;
+    if (search.phoenix && !IsPhoenixWindow(window)) return TRUE;
     search.window = window;
     return FALSE;
 }
@@ -356,15 +363,17 @@ private:
         if (Read(process.get(), candidate, entry) && entry == probe.entry) lowerRoot = candidate;
     }
 
-    void Configure(bool initialized)
+    void Configure(bool waitingForComposition)
     {
-        if (!initialized && layout.windowEntry) {
-            slots = {{{Point::Window, base + layout.windowEntry}, {Point::Draw, base + layout.draw},
-                      {Point::Prepare, base + layout.prepare}, {Point::Restore, base + layout.restore}}};
-        } else {
-            slots = {{{Point::Draw, base + layout.draw}, {Point::Prepare, base + layout.prepare},
-                      {Point::Restore, base + layout.restore}, {Point::LowerRoot, translucent ? lowerRoot : 0}}};
-        }
+        auto const next = waitingForComposition ? Breakpoint{Point::LowerRoot, lowerRoot}
+            : Breakpoint{Point::Window, layout.windowEntry ? base + layout.windowEntry : 0};
+        slots = {{next, {Point::Draw, base + layout.draw}, {Point::Prepare, base + layout.prepare}, {Point::Restore, base + layout.restore}}};
+    }
+
+    void UpdateThreadBreakpoints(bool waitingForComposition, DWORD caller)
+    {
+        Configure(waitingForComposition);
+        for (auto const& [id, thread] : threads) if (id != caller) ConfigureThread(thread.get());
     }
 
     void SetRegisters(CONTEXT& context) const
@@ -408,6 +417,9 @@ private:
         auto const code = info.ExceptionRecord.ExceptionCode;
         if (code == EXCEPTION_BREAKPOINT && initialBreak) {
             initialBreak = false;
+            // The attach handshake may restore the thread contexts reported at process creation.
+            // Set the current breakpoints again while all threads are stopped at the initial break.
+            for (auto const& [tid, thread] : threads) ConfigureThread(thread.get());
             return DBG_CONTINUE;
         }
         if (code != EXCEPTION_SINGLE_STEP || !info.dwFirstChance) return DBG_EXCEPTION_NOT_HANDLED;
@@ -421,7 +433,7 @@ private:
         auto const point = slot->point;
         switch (point) {
         case Point::Window: SelectWindow(context, id); break;
-        case Point::LowerRoot: FilterRoot(context); break;
+        case Point::LowerRoot: FilterRoot(context, id); break;
         case Point::Draw: Draw(context); break;
         case Point::Prepare: Prepare(context, id); break;
         case Point::Restore: if (restoreThread == id) Restore(); break;
@@ -436,17 +448,29 @@ private:
     bool PhoenixWindow(HWND candidate) const
     {
         DWORD owner{};
-        wchar_t name[32]{};
         return candidate && GetWindowThreadProcessId(candidate, &owner) && owner == pid &&
-               GetClassNameW(candidate, name, static_cast<int>(std::size(name))) && std::wstring_view(name) == L"Zed::Window";
+               IsPhoenixWindow(candidate);
+    }
+
+    bool TrackWindow(HWND candidate, bool initializing = false)
+    {
+        if (window && candidate == window && IsWindow(window)) return true;
+        if (!PhoenixWindow(candidate) || GetWindow(candidate, GW_OWNER) ||
+            (IsWindowVisible(window) && (colored || (!initializing && !IsWindowVisible(candidate))))) return false;
+        window = candidate;
+        renderer = 0;
+        requested.reset();
+        hdrProtected = profile.hdr == HdrPolicy::Automatic && IsHdr(window);
+        translucent = lowerHidden = colored = framed = backdropFailed = false;
+        renderedRevision = announcedRevision = 0;
+        return true;
     }
 
     void SelectWindow(CONTEXT& context, DWORD caller)
     {
+        ++windowCalls;
         auto const candidate = reinterpret_cast<HWND>(context.Rdi);
-        if (!PhoenixWindow(candidate) || (window && window != candidate && IsWindow(window))) return;
-        window = candidate;
-        hdrProtected = profile.hdr == HdrPolicy::Automatic && IsHdr(window);
+        if (!TrackWindow(candidate, true)) return;
         translucent = lowerRoot && profile.material != Material::Solid && profile.hdr != HdrPolicy::Solid && !hdrProtected;
         if (translucent) {
             auto const stackField = context.Rbp + EmptyFrameHost;
@@ -454,11 +478,10 @@ private:
             if (!Write(process.get(), stackField, empty)) winrt::throw_last_error();
             context.Rip = base + layout.withoutFrameHost;
         }
-        Configure(true);
-        for (auto const& [id, thread] : threads) if (id != caller) ConfigureThread(thread.get());
+        UpdateThreadBreakpoints(translucent, caller);
     }
 
-    void FilterRoot(CONTEXT& context)
+    void FilterRoot(CONTEXT& context, DWORD caller)
     {
         HWND target{};
         BOOL topmost{};
@@ -466,30 +489,30 @@ private:
             Read(process.get(), context.Rcx + CompositionTopmost, topmost) && !topmost) {
             context.Rdx = 0;
             lowerHidden = true;
+            // Look for any replacement window after the lower visual has been removed.
+            UpdateThreadBreakpoints(false, caller);
         }
     }
 
     void Draw(CONTEXT& context)
     {
+        ++drawCalls;
         HWND target{};
         if (!Read(process.get(), context.Rcx + RendererWindow, target)) return;
-        if ((!window || !IsWindow(window)) && PhoenixWindow(target)) window = target;
-        if (!window || target != window) return;
+        if (!TrackWindow(target)) return;
         renderer = context.Rcx;
         if (translucent) context.R8 = 2;
     }
 
     void Prepare(CONTEXT const& context, DWORD id)
     {
+        ++prepareCalls;
         if (!context.R8) return;
-        if (!renderer || !IsWindow(window)) {
+        if (context.Rdx != renderer || !IsWindow(window)) {
             HWND target{};
-            if (!Read(process.get(), context.Rdx + RendererWindow, target) || !PhoenixWindow(target) ||
-                (IsWindow(window) && target != window)) return;
-            window = target;
+            if (!Read(process.get(), context.Rdx + RendererWindow, target) || !TrackWindow(target)) return;
             renderer = context.Rdx;
         }
-        if (context.Rdx != renderer) return;
         if (restoreAddress) Restore();
         struct QuadList { uintptr_t address; size_t length; } list{};
         if (!Read(process.get(), context.R8 + SceneQuadList, list) || !list.address || !list.length || list.length > 4096) return;
@@ -551,8 +574,18 @@ private:
             }
         }
         if (now >= started + 30s && !colored && !reported) {
-            status(L"Waiting for a compatible Discord scene. Select Discord’s default dark theme.");
+            status(L"Waiting for a compatible Discord scene. Window setups: " + std::to_wstring(windowCalls) +
+                   L" · Draw calls: " + std::to_wstring(drawCalls) + L" · Frame preparations: " + std::to_wstring(prepareCalls));
             reported = true;
+        }
+        if (!colored && now >= nextStartupPaint && startupPaints < 3) {
+            WindowSearch visible{pid, nullptr, true};
+            EnumWindows(FindWindowForPid, reinterpret_cast<LPARAM>(&visible));
+            if (visible.window && !IsIconic(visible.window)) {
+                effects.Submit(visible.window, std::nullopt, true);
+                ++startupPaints;
+            }
+            nextStartupPaint = now + 650ms;
         }
         if (!colored || !IsWindow(window)) return;
 
@@ -560,7 +593,8 @@ private:
         bool const startedSolid = startProfile.material == Material::Solid || startProfile.hdr == HdrPolicy::Solid;
         auto const material = desiredSolid == startedSolid ? profile.material : startProfile.material;
         auto const backdrop = DescribeBackdrop(window, material, profile.keepBackdropInBackground);
-        auto const completion = effects.TakeResult();
+        auto completion = effects.TakeResult();
+        if (completion && completion->window != window) completion.reset();
         if (completion) {
             if (completion->success) {
                 framed = true;
@@ -614,7 +648,9 @@ private:
     std::optional<Backdrop> requested;
     bool backgroundAccepted{true};
     bool initialBreak{true}, translucent{}, lowerHidden{}, hdrProtected{}, colored{}, framed{}, reported{}, backdropFailed{};
-    Clock::time_point started{Clock::now()}, nextRefresh{started};
+    unsigned startupPaints{};
+    unsigned windowCalls{}, drawCalls{}, prepareCalls{};
+    Clock::time_point started{Clock::now()}, nextRefresh{started}, nextStartupPaint{started + 300ms};
 };
 
 }

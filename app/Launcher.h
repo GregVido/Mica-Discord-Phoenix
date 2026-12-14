@@ -30,6 +30,7 @@ void ConfigureDiscord(DiscordChannel channel, bool enable);
 DiscordChannel SelectedChannel();
 bool DirectLaunchEnabled();
 void SetDirectLaunch(bool enabled);
+void EnsureDiscordMonitor();
 int WatchDiscord();
 
 std::filesystem::path AppData();

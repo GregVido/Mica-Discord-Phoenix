@@ -333,6 +333,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         for (auto const& page : pageViews) pages.Children().Append(page);
         window.Content(frame);
         mica::motion::Embers(particles, animate);
+        Run(mica::EnsureDiscordMonitor);
         LoadDefaults();
         Run([this] {
             Load();
@@ -738,7 +739,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
             auto remove = Action(L"Remove effects", [this, channel] { ChangeClient(channel, false); });
             remove.IsEnabled(!configuring);
             actions.Children().Append(remove);
-            auto registered = Text(L"Effects installed", 12);
+            auto registered = Text(client.state == ClientState::Electron ? L"Applies when Phoenix opens" : L"Effects installed", 12);
             registered.Foreground(Brush(L"#C4ADE2"));
             registered.VerticalAlignment(VerticalAlignment::Center);
             registered.Margin({5, 0, 0, 0});

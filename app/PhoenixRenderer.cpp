@@ -115,7 +115,20 @@ bool IsHdr(HWND window)
     return true;
 }
 
-void SetBackdrop(HWND window, Material material, bool extend)
+struct Backdrop {
+    Material material{Material::Solid};
+    bool keepVisible{};
+    bool foreground{};
+    bool operator==(Backdrop const&) const = default;
+};
+
+Backdrop DescribeBackdrop(HWND window, Material material, bool keepVisible)
+{
+    keepVisible = keepVisible && material != Material::Solid;
+    return {material, keepVisible, keepVisible && GetForegroundWindow() == window};
+}
+
+bool SetBackdrop(HWND window, Backdrop backdrop, Backdrop const* previous, bool extend)
 {
     if (extend) {
         MARGINS const margins{-1, -1, -1, -1};
@@ -130,22 +143,28 @@ void SetBackdrop(HWND window, Material material, bool extend)
         BOOL const dark = TRUE;
         DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
     }
-    auto const value = static_cast<DWM_SYSTEMBACKDROP_TYPE>(material);
-    winrt::check_hresult(DwmSetWindowAttribute(window, DWMWA_SYSTEMBACKDROP_TYPE, &value, sizeof(value)));
+    if (!previous || previous->material != backdrop.material) {
+        auto const value = static_cast<DWM_SYSTEMBACKDROP_TYPE>(backdrop.material);
+        winrt::check_hresult(DwmSetWindowAttribute(window, DWMWA_SYSTEMBACKDROP_TYPE, &value, sizeof(value)));
+    }
+    if (!backdrop.keepVisible && (!previous || !previous->keepVisible)) return true;
+    // WM_NCACTIVATE updates only the frame's appearance. Input focus stays with the current app.
+    auto const active = backdrop.keepVisible || GetForegroundWindow() == window;
+    return SendMessageTimeoutW(window, WM_NCACTIVATE, active, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 250, nullptr) != 0;
 }
 
 // Some window APIs send synchronous messages. The debug loop must be able to resume
 // the target while such a window operation is in progress.
 class WindowEffects {
 public:
-    struct Result { Material material; bool success; };
+    struct Result { Backdrop backdrop; bool success; bool appearanceAccepted; };
 
-    void Submit(HWND window, std::optional<Material> material, bool repaint)
+    void Submit(HWND window, std::optional<Backdrop> backdrop, bool repaint)
     {
         {
             std::scoped_lock lock(mutex);
             if (!pending || pending->window != window) pending = Work{window, std::nullopt, false};
-            if (material) pending->material = material;
+            if (backdrop) pending->backdrop = backdrop;
             pending->repaint |= repaint;
         }
         ready.notify_one();
@@ -158,11 +177,12 @@ public:
     }
 
 private:
-    struct Work { HWND window; std::optional<Material> material; bool repaint; };
+    struct Work { HWND window; std::optional<Backdrop> backdrop; bool repaint; };
 
     void Run(std::stop_token stop)
     {
         HWND extended{};
+        Backdrop current;
         for (;;) {
             std::unique_lock lock(mutex);
             if (!ready.wait(lock, stop, [this] { return pending.has_value(); }) || stop.stop_requested()) return;
@@ -171,13 +191,15 @@ private:
             lock.unlock();
             if (!IsWindow(job.window)) continue;
             std::optional<Result> finished;
-            if (job.material) {
+            if (job.backdrop) {
                 try {
-                    SetBackdrop(job.window, *job.material, job.window != extended);
+                    auto const sameWindow = job.window == extended;
+                    auto const accepted = SetBackdrop(job.window, *job.backdrop, sameWindow ? &current : nullptr, !sameWindow);
                     extended = job.window;
-                    finished = Result{*job.material, true};
+                    current = *job.backdrop;
+                    finished = Result{*job.backdrop, true, accepted};
                 } catch (winrt::hresult_error const&) {
-                    finished = Result{*job.material, false};
+                    finished = Result{*job.backdrop, false, false};
                 }
             }
             if (job.repaint) {
@@ -234,7 +256,7 @@ void RunWindowOnly(DWORD pid, HANDLE process, Profile profile, LiveProfile& live
 {
     status(L"Window effects only · Native surfaces are unavailable for this Discord installation.");
     HWND previous{};
-    auto current = Material::Solid;
+    Backdrop current;
     while (WaitForSingleObject(process, 150) == WAIT_TIMEOUT) {
         if (auto changed = live.Read()) profile = *changed;
         WindowSearch search{pid};
@@ -242,11 +264,16 @@ void RunWindowOnly(DWORD pid, HANDLE process, Profile profile, LiveProfile& live
         if (!search.window) continue;
         auto const material = profile.hdr == HdrPolicy::Solid || (profile.hdr == HdrPolicy::Automatic && IsHdr(search.window))
                             ? Material::Solid : profile.material;
-        if (search.window != previous || current != material) {
-            try { SetBackdrop(search.window, material, false); }
+        auto const backdrop = DescribeBackdrop(search.window, material, profile.keepBackdropInBackground);
+        if (search.window != previous || current != backdrop) {
+            try {
+                if (!SetBackdrop(search.window, backdrop, search.window == previous ? &current : nullptr, false)) {
+                    status(L"Windows rejected the background backdrop setting.");
+                }
+            }
             catch (winrt::hresult_error const&) { status(L"Phoenix opened with its default appearance. Windows rejected the backdrop."); }
             previous = search.window;
-            current = material;
+            current = backdrop;
         }
     }
 }
@@ -514,9 +541,12 @@ private:
         nextRefresh = now + 50ms;
         bool const first = colored && !reported;
         if (auto const change = live.Read(); change && *change != profile) {
+            bool const redraw = change->palette != profile.palette || change->material != profile.material || change->hdr != profile.hdr;
             profile = *change;
-            ++profileRevision;
-            if (IsWindow(window)) effects.Submit(window, std::nullopt, true);
+            if (redraw) {
+                ++profileRevision;
+                if (IsWindow(window)) effects.Submit(window, std::nullopt, true);
+            }
         }
         if (now >= started + 30s && !colored && !reported) {
             status(L"Waiting for a compatible Discord scene. Select Discord’s default dark theme.");
@@ -527,28 +557,32 @@ private:
         bool const desiredSolid = profile.material == Material::Solid || profile.hdr == HdrPolicy::Solid;
         bool const startedSolid = startProfile.material == Material::Solid || startProfile.hdr == HdrPolicy::Solid;
         auto const material = desiredSolid == startedSolid ? profile.material : startProfile.material;
+        auto const backdrop = DescribeBackdrop(window, material, profile.keepBackdropInBackground);
         auto const completion = effects.TakeResult();
         if (completion) {
             if (completion->success) {
                 framed = true;
-                applied = completion->material;
+                applied = completion->backdrop;
+                backgroundAccepted = completion->appearanceAccepted;
             } else {
                 backdropFailed = true;
                 status(L"Windows rejected the backdrop. The native palette remains active.");
             }
         }
-        if (translucent && lowerHidden && !backdropFailed && requested != material) {
-            requested = material;
-            effects.Submit(window, material, false);
+        if (translucent && lowerHidden && !backdropFailed && requested != backdrop) {
+            requested = backdrop;
+            effects.Submit(window, backdrop, false);
         }
         bool const paletteApplied = renderedRevision != announcedRevision;
         if (paletteApplied && (desiredSolid != startedSolid || profile.hdr != startProfile.hdr)) {
             status(L"Palette updated. Reopen Discord to apply the new HDR or Solid mode.");
         } else if (first || (completion && completion->success) || paletteApplied) {
             if (framed) {
-                auto label = std::wstring(MaterialName(applied));
+                auto label = std::wstring(MaterialName(applied.material));
                 label.front() = static_cast<wchar_t>(towupper(label.front()));
-                status(label + (first ? L" active · Native renderer" : L" active · Live palette applied"));
+                status(label + (!backgroundAccepted ? L" active · Windows rejected the background backdrop setting"
+                    : applied.keepVisible ? L" active · Visible in the background"
+                    : first ? L" active · Native renderer" : L" active · Live palette applied"));
             } else if (hdrProtected) {
                 status(L"HDR protection active · Opaque palette");
             } else {
@@ -574,8 +608,9 @@ private:
     std::unordered_map<DWORD, winrt::handle> threads;
     std::vector<SceneQuad> original, modified, restored;
     uint64_t profileRevision{1}, renderedRevision{}, announcedRevision{};
-    Material applied{Material::Solid};
-    std::optional<Material> requested;
+    Backdrop applied;
+    std::optional<Backdrop> requested;
+    bool backgroundAccepted{true};
     bool initialBreak{true}, translucent{}, lowerHidden{}, hdrProtected{}, colored{}, framed{}, reported{}, backdropFailed{};
     Clock::time_point started{Clock::now()}, nextRefresh{started};
 };

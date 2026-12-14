@@ -163,6 +163,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
     ToggleSwitch startup;
     ToggleSwitch redirect;
     ToggleSwitch directLaunch;
+    ToggleSwitch keepBackdrop;
     ComboBox channel;
     TextBlock channelStatus;
     Microsoft::UI::Dispatching::DispatcherQueueTimer sessionTimer{nullptr};
@@ -282,6 +283,8 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         for (auto const& item : Presets) preset.Items().Append(box_value(item.name));
         preset.SelectedIndex(0);
         options.Children().Append(preset);
+        keepBackdrop.Header(box_value(L"Keep backdrop visible in the background"));
+        options.Children().Append(keepBackdrop);
         appearance.Children().Append(options);
         auto appearanceCard = Card(appearance);
         appearancePage.Children().Append(appearanceCard);
@@ -433,6 +436,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         liveTimer.Tick([this](auto const&, auto const&) { mica::SendLiveProfile(CurrentProfile()); });
         materials.SelectionChanged([this](auto const&, auto const&) { QueueLive(); });
         hdr.SelectionChanged([this](auto const&, auto const&) { QueueLive(); });
+        keepBackdrop.Toggled([this](auto const&, auto const&) { QueueLive(); });
         preset.SelectionChanged([this, paletteCard](auto const&, auto const&) {
             auto const selected = preset.SelectedIndex();
             if (selected < 1) return;
@@ -548,6 +552,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         for (size_t i = 0; i < HdrOptions.size(); ++i) {
             if (profile.hdr == HdrOptions[i]) hdr.SelectedIndex(static_cast<int>(i));
         }
+        keepBackdrop.IsOn(profile.keepBackdropInBackground);
         for (size_t i = 0; i < rows.size(); ++i) {
             auto const area = profile.palette[i];
             SetStyle(i, mica::FormatRgb(area.rgb), area.opacity);
@@ -559,6 +564,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         mica::Profile profile;
         profile.material = Materials.at(materials.SelectedIndex());
         profile.hdr = HdrOptions.at(hdr.SelectedIndex());
+        profile.keepBackdropInBackground = keepBackdrop.IsOn();
         for (size_t i = 0; i < rows.size(); ++i) {
             auto const color = rows[i].picker.Color();
             auto const rgb = (static_cast<uint32_t>(color.R) << 16) | (static_cast<uint32_t>(color.G) << 8) | color.B;

@@ -25,8 +25,8 @@ namespace {
 
 using namespace winrt;
 using namespace Windows::Data::Json;
-constexpr auto MapName = L"Local\\MicaDiscordPhoenix.LiveProfile.1";
-constexpr auto LockName = L"Local\\MicaDiscordPhoenix.LiveProfileLock.1";
+constexpr auto MapName = L"Local\\MicaDiscordPhoenix.LiveProfile.2";
+constexpr auto LockName = L"Local\\MicaDiscordPhoenix.LiveProfileLock.2";
 constexpr std::array Keys{L"Window", L"Title", L"Servers", L"Channels", L"Chat", L"Members", L"Composer", L"Account", L"Controls"};
 constexpr std::array Materials{Material::Acrylic, Material::Mica, Material::MicaAlt, Material::Solid};
 constexpr std::array Policies{HdrPolicy::Automatic, HdrPolicy::Solid, HdrPolicy::Experimental};
@@ -96,6 +96,7 @@ Profile LoadProfile(std::filesystem::path const& path)
     auto const document = JsonObject::Parse(to_hstring(bytes));
     auto const material = document.GetNamedString(L"backdrop", L"acrylic");
     auto const hdr = document.GetNamedString(L"hdr", L"auto");
+    profile.keepBackdropInBackground = document.GetNamedBoolean(L"keepBackdropInBackground", false);
     for (auto value : Materials) if (material == MaterialName(value)) profile.material = value;
     for (auto value : Policies) if (hdr == HdrName(value)) profile.hdr = value;
 
@@ -116,6 +117,7 @@ void SaveProfile(std::filesystem::path const& path, Profile const& profile)
     JsonObject document;
     document.SetNamedValue(L"backdrop", JsonValue::CreateStringValue(MaterialName(profile.material)));
     document.SetNamedValue(L"hdr", JsonValue::CreateStringValue(HdrName(profile.hdr)));
+    document.SetNamedValue(L"keepBackdropInBackground", JsonValue::CreateBooleanValue(profile.keepBackdropInBackground));
     JsonObject areas;
     for (size_t i = 0; i < Keys.size(); ++i) {
         JsonObject area;

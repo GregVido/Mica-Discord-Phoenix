@@ -23,6 +23,7 @@ struct PaletteEntry {
 struct Profile {
     Material material{Material::Acrylic};
     HdrPolicy hdr{HdrPolicy::Automatic};
+    bool keepBackdropInBackground{};
     std::array<PaletteEntry, AreaCount> palette{{
         {0x17131B, 28}, {0x211923, 48}, {0x1D1620, 46}, {0x211923, 48}, {0x241B26, 52},
         {0x211923, 60}, {0x302435, 80}, {0x2C2231, 76}, {0x382A3B, 88},

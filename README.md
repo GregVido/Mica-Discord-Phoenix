@@ -22,6 +22,7 @@
 ## Make it yours
 
 - Pick **Acrylic**, **Mica**, **Mica Alt**, or **Solid** in the WinUI 3 app.
+- Turn on **Keep backdrop visible in the background** in **Appearance** to keep the selected material visible while working in another app. **Save profile** keeps this preference for your next Discord launch.
 - Start with **Graphite**, **Ember**, **Glacier**, or **High contrast**. Set a color and opacity for each of the nine surfaces, including chat, the server rail, sidebars and composer.
 - Adjust a color, opacity or translucent backdrop while Discord is in the background. The active Discord window redraws automatically. **Save profile** keeps your edits for the next launch.
 - Use **Automatic** HDR protection to keep text readable. On HDR it applies your colors with opaque surfaces. **Allow translucency on HDR** is experimental.

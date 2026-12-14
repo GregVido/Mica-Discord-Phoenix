@@ -37,7 +37,7 @@
 
 The monitor follows updates to registered clients. Effects are applied in memory, and each client keeps its original executable and files. If Mica attaches to a window late, use **Restart with effects** to initialize its native backdrop. **Settings** includes optional Windows sign-in and shortcut controls.
 
-For a registered client, switching from Electron back to Phoenix in Discord’s settings reapplies the saved look automatically. You can close the Mica settings window during the switch.
+For a registered client, switching from Electron back to Phoenix in Discord’s settings reapplies the saved look automatically. You can close the Mica settings window during the switch. If Phoenix opens before the monitor can apply the full look, Mica waits for Discord to finish starting and reopens it once with the saved profile.
 
 ## Theme library
 

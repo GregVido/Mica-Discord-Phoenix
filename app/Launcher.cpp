@@ -279,7 +279,8 @@ path LaunchLog(DiscordChannel channel)
     return AppData() / file;
 }
 
-int Render(DiscordChannel channel, Build const& build, DWORD pid = 0, PhoenixLayout const& layout = {})
+int Render(DiscordChannel channel, Build const& build, DWORD pid = 0, PhoenixLayout const& layout = {},
+           HandoffRecovery* handoff = nullptr)
 {
     auto const data = AppData();
     std::filesystem::create_directories(data);
@@ -299,8 +300,19 @@ int Render(DiscordChannel channel, Build const& build, DWORD pid = 0, PhoenixLay
         status(L"Checking rendering compatibility for " + build.image.parent_path().filename().native() + L"…");
         auto const initial = LoadProfile(data / L"profile.json");
         LiveProfile live(initial);
-        if (pid) AttachPhoenix(pid, build.image, layout, initial, live, status);
-        else RunPhoenix(build.image, build.native, initial, live, status);
+        if (pid) {
+            AttachPhoenix(pid, build.image, layout, initial, live, status, handoff);
+            if (handoff && handoff->closing && DirectLaunchEnabled() && !FindRunning(channel, pid).pid) {
+                try {
+                    RunPhoenix(build.image, true, live.Read().value_or(initial), live, status);
+                } catch (...) {
+                    if (!FindRunning(channel, pid).pid) OpenDiscord(channel);
+                    throw;
+                }
+            }
+        } else {
+            RunPhoenix(build.image, build.native, initial, live, status);
+        }
     } catch (winrt::hresult_error const& error) {
         status(error.message());
         if (!pid) throw;
@@ -482,6 +494,19 @@ void EnsureDiscordMonitor()
 
 namespace {
 
+HandoffRecovery RecoverAfterSwitch(DiscordChannel channel, Running const& running, HANDLE stopped)
+{
+    auto const version = running.build.image.parent_path().filename().native().substr(8);
+    auto const marker = DiscordRoot(channel) / L"phoenix" / L"boot-state";
+    winrt::handle process{OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, running.pid)};
+    FILETIME created{}, exited{}, kernel{}, user{};
+    if (!process || !GetProcessTimes(process.get(), &created, &exited, &kernel, &user)) return {};
+    return {[channel, stopped, marker, version, created = FileTimeTicks(created)] {
+        return WaitForSingleObject(stopped, 0) == WAIT_TIMEOUT && DirectLaunchEnabled() &&
+               EnabledChannels().at(static_cast<size_t>(channel)) && PhoenixBootStable(marker, version, created) == true;
+    }};
+}
+
 void WatchChannel(DiscordChannel channel, HANDLE stopped)
 {
     using Clock = std::chrono::steady_clock;
@@ -494,6 +519,7 @@ void WatchChannel(DiscordChannel channel, HANDLE stopped)
     unsigned long retryPid{};
     unsigned retries{};
     auto retryAt = Clock::time_point{};
+    auto lastClassicSeen = Clock::time_point::min();
     path prepared;
     std::filesystem::file_time_type modified{};
     PhoenixLayout layout;
@@ -506,6 +532,7 @@ void WatchChannel(DiscordChannel channel, HANDLE stopped)
                 enabled = configured;
                 lastPid = retryPid = 0;
                 retries = 0;
+                lastClassicSeen = Clock::time_point::min();
             }
             refresh = now + (enabled ? 1000ms : 350ms);
             if (!enabled) { ResetEvent(ready.get()); continue; }
@@ -524,8 +551,12 @@ void WatchChannel(DiscordChannel channel, HANDLE stopped)
             SetEvent(ready.get());
         }
         if (!enabled || ClientSession(channel)) continue;
-        auto const running = FindRunning(channel, lastPid, expectsPhoenix);
+        auto const running = FindRunning(channel, lastPid);
         if (!running.pid || (running.pid == retryPid && now < retryAt)) continue;
+        if (expectsPhoenix && !running.build.native) {
+            lastClassicSeen = now;
+            continue;
+        }
         winrt::handle session{CreateMutexW(nullptr, FALSE, ChannelObject(channel, L"Session").c_str())};
         if (GetLastError() == ERROR_ALREADY_EXISTS || !session) continue;
         winrt::handle anySession{CreateMutexW(nullptr, FALSE, SessionMutex)};
@@ -536,7 +567,11 @@ void WatchChannel(DiscordChannel channel, HANDLE stopped)
                 detected = running.build.image == prepared ? layout : FindPhoenixLayout(running.build.image);
             } catch (std::exception const&) {}
         }
-        auto const failed = Render(channel, running.build, running.pid, detected) != 0;
+        HandoffRecovery handoff;
+        if (detected.HasPalette() && lastClassicSeen >= now - 15s) {
+            handoff = RecoverAfterSwitch(channel, running, stopped);
+        }
+        auto const failed = Render(channel, running.build, running.pid, detected, handoff.canRestart ? &handoff : nullptr) != 0;
         if (failed && (running.pid != retryPid || retries < 2)) {
             if (running.pid != retryPid) retries = 0;
             retryPid = running.pid;
@@ -545,6 +580,7 @@ void WatchChannel(DiscordChannel channel, HANDLE stopped)
             lastPid = running.pid;
             retryPid = 0;
             retries = 0;
+            lastClassicSeen = Clock::time_point::min();
         }
         refresh = Clock::time_point{};
     }

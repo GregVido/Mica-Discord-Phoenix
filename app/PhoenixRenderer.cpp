@@ -294,9 +294,9 @@ struct Breakpoint { Point point{}; uintptr_t address{}; };
 class SceneSession {
 public:
     SceneSession(PhoenixLayout layout, CompositionProbe probe, PROCESS_INFORMATION child,
-                 Profile const& initial, LiveProfile& live, RenderStatus const& status)
+                 Profile const& initial, LiveProfile& live, RenderStatus const& status, HandoffRecovery* handoff = nullptr)
         : layout(layout), probe(probe), process(child.hProcess), initialThread(child.hThread), pid(child.dwProcessId),
-          profile(initial), startProfile(initial), live(live), status(status) {}
+          profile(initial), startProfile(initial), live(live), status(status), handoff(handoff) {}
 
     void Run()
     {
@@ -559,6 +559,31 @@ private:
         restoreAddress = 0;
     }
 
+    void RecoverHandoff(Clock::time_point now)
+    {
+        if (!handoff || now < nextRecoveryCheck) return;
+        nextRecoveryCheck = now + 500ms;
+        if (handoff->closing) {
+            if (now >= closeDeadline) {
+                handoff->closing = false;
+                handoff = nullptr;
+            }
+            return;
+        }
+        bool const opaque = profile.material == Material::Solid || profile.hdr == HdrPolicy::Solid || hdrProtected;
+        if (framed || (colored && (opaque || lowerHidden)) || backdropFailed || now >= started + 75s) {
+            handoff = nullptr;
+            return;
+        }
+        if (!handoff->canRestart()) return;
+        WindowSearch visible{pid, nullptr, true};
+        EnumWindows(FindWindowForPid, reinterpret_cast<LPARAM>(&visible));
+        if (!visible.window || !PostMessageW(visible.window, WM_CLOSE, 0, 0)) return;
+        handoff->closing = true;
+        closeDeadline = now + 5s;
+        status(L"Reopening Discord Phoenix to apply the saved look…");
+    }
+
     void Refresh()
     {
         auto const now = Clock::now();
@@ -573,6 +598,7 @@ private:
                 if (IsWindow(window)) effects.Submit(window, std::nullopt, true);
             }
         }
+        RecoverHandoff(now);
         if (now >= started + 30s && !colored && !reported) {
             status(L"Waiting for a compatible Discord scene. Window setups: " + std::to_wstring(windowCalls) +
                    L" · Draw calls: " + std::to_wstring(drawCalls) + L" · Frame preparations: " + std::to_wstring(prepareCalls));
@@ -636,6 +662,7 @@ private:
     Profile profile, startProfile;
     LiveProfile& live;
     RenderStatus const& status;
+    HandoffRecovery* handoff;
     WindowEffects effects;
     uintptr_t base{}, lowerRoot{}, renderer{}, restoreAddress{};
     DWORD restoreThread{};
@@ -651,6 +678,7 @@ private:
     unsigned startupPaints{};
     unsigned windowCalls{}, drawCalls{}, prepareCalls{};
     Clock::time_point started{Clock::now()}, nextRefresh{started}, nextStartupPaint{started + 300ms};
+    Clock::time_point nextRecoveryCheck{started + 5s}, closeDeadline{};
 };
 
 }
@@ -672,7 +700,7 @@ void RunPhoenix(std::filesystem::path const& executable, bool native, Profile co
 }
 
 void AttachPhoenix(unsigned long pid, std::filesystem::path const& executable, PhoenixLayout const& layout,
-                   Profile const& initial, LiveProfile& live, RenderStatus const& status)
+                   Profile const& initial, LiveProfile& live, RenderStatus const& status, HandoffRecovery* handoff)
 {
     DWORD const access = PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE |
                          (layout.HasPalette() ? PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION : 0);
@@ -692,7 +720,7 @@ void AttachPhoenix(unsigned long pid, std::filesystem::path const& executable, P
     PROCESS_INFORMATION attached{};
     attached.dwProcessId = pid;
     attached.hProcess = process.detach();
-    SceneSession session(layout, probe, attached, initial, live, status);
+    SceneSession session(layout, probe, attached, initial, live, status, handoff);
     session.Run();
 }
 

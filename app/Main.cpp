@@ -162,6 +162,9 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
     ProgressRing updateProgress;
     ToggleSwitch startup;
     ToggleSwitch redirect;
+    ToggleSwitch directLaunch;
+    ComboBox channel;
+    TextBlock channelStatus;
     Microsoft::UI::Dispatching::DispatcherQueueTimer sessionTimer{nullptr};
     Microsoft::UI::Dispatching::DispatcherQueueTimer liveTimer{nullptr};
     std::optional<mica::Update> update;
@@ -217,7 +220,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         logo.Width(72);
         logo.Height(72);
         logo.VerticalAlignment(VerticalAlignment::Center);
-        auto logoPath = mica::Executable().parent_path() / (animate ? L"logo-animated.gif" : L"logo.png");
+        auto logoPath = mica::Executable().parent_path() / (animate ? L"logo-animated.gif" : L"logo-flame.png");
         if (std::filesystem::is_regular_file(logoPath)) {
             auto uri = std::wstring(L"file:///") + logoPath.generic_wstring();
             Media::Imaging::BitmapImage bitmap;
@@ -329,23 +332,51 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         managePage.Padding({0, 4, 10, 12});
         StackPanel shortcuts;
         shortcuts.Spacing(8);
-        shortcuts.Children().Append(Text(L"Automatic launch", 19));
+        shortcuts.Children().Append(Text(L"Discord installation", 19));
+        channel.Header(box_value(L"Channel"));
+        channel.MinWidth(210);
+        for (auto choice : mica::DiscordChannels) channel.Items().Append(box_value(hstring(mica::ChannelLabel(choice))));
+        channel.SelectedIndex(static_cast<int>(mica::SelectedChannel()));
+        channelStatus = Text(hstring(mica::ChannelAvailability(mica::SelectedChannel())), 13);
+        channelStatus.Foreground(Brush(L"#D2BDC9"));
+        shortcuts.Children().Append(channel);
+        shortcuts.Children().Append(channelStatus);
+        channel.SelectionChanged([this](auto const&, auto const&) {
+            auto const selected = channel.SelectedIndex();
+            if (selected < 0 || updatingShortcuts) return;
+            auto const previous = mica::SelectedChannel();
+            if (!Run([&] {
+                auto const choice = mica::DiscordChannels.at(selected);
+                mica::SelectChannel(choice);
+                channelStatus.Text(mica::ChannelAvailability(choice));
+            }, L"Channel saved for the next Discord launch.")) {
+                updatingShortcuts = true;
+                channel.SelectedIndex(static_cast<int>(previous));
+                updatingShortcuts = false;
+            }
+        });
         shortcuts.Children().Append(Action(L"Create desktop and Start menu shortcuts", [this] {
             Run([] { mica::CreateShortcuts(); }, L"Mica shortcuts created. They load your profile each time.");
         }));
         startup.Header(box_value(L"Open themed Discord when I sign in to Windows"));
         redirect.Header(box_value(L"Use the Discord shortcut in my Start menu"));
+        directLaunch.Header(box_value(L"Apply effects when Discord opens normally"));
         startup.IsOn(mica::StartAtSignIn());
         redirect.IsOn(mica::UsesDiscordShortcut());
+        directLaunch.IsOn(mica::DirectLaunchEnabled());
         startup.Toggled([this](auto const&, auto const&) {
             Toggle(startup, mica::SetStartAtSignIn, L"Windows sign-in setting updated.");
         });
         redirect.Toggled([this](auto const&, auto const&) {
             Toggle(redirect, mica::RedirectDiscordShortcut, L"Discord Start menu shortcut updated.");
         });
+        directLaunch.Toggled([this](auto const&, auto const&) {
+            Toggle(directLaunch, mica::SetDirectLaunch, L"Normal Discord launch setting updated.");
+        });
+        shortcuts.Children().Append(directLaunch);
         shortcuts.Children().Append(startup);
         shortcuts.Children().Append(redirect);
-        shortcuts.Children().Append(Text(L"Quit Discord from the notification area on first use, then use a Mica shortcut. Restart Discord after changing Solid or HDR settings.", 13));
+        shortcuts.Children().Append(Text(L"Automatic detection monitors the selected channel at sign-in. Use a Mica shortcut for a full backdrop if Discord has already created its window.", 13));
         auto launchCard = Card(shortcuts);
         managePage.Children().Append(launchCard);
 
@@ -692,6 +723,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR command, int)
     try {
         winrt::init_apartment(winrt::apartment_type::single_threaded);
         if (std::wstring_view(command) == L"--discord") return mica::RunDiscord();
+        if (std::wstring_view(command) == L"--watch-discord") return mica::WatchDiscord();
         if (std::wstring_view(command) == L"--refresh-shortcuts") { mica::RefreshShortcuts(); return 0; }
         if (std::wstring_view(command) == L"--remove-shortcuts") { mica::RemoveShortcuts(); return 0; }
         Application::Start([](auto&&) { winrt::make<App>(); });

@@ -2,6 +2,6 @@
 
 namespace mica {
 
-inline constexpr wchar_t Version[] = L"0.3.1";
+inline constexpr wchar_t Version[] = L"0.4.0";
 
 }

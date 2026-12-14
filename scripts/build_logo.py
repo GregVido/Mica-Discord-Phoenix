@@ -60,17 +60,18 @@ def pixels(box):
     return tuple(round(x * SIZE / GRID) for x in box)
 
 
-def logo(phase):
+def logo(phase, tile_background=True):
     heat = math.sin(phase)
     icon = Image.new("RGBA", (SIZE, SIZE))
-    tile = Image.new("L", (SIZE, SIZE))
-    ImageDraw.Draw(tile).rounded_rectangle(pixels((5, 5, 123, 123)), radius=81, fill=255)
-    paint(icon, gradient([(0, (48, 30, 43, 255)), (1, (20, 13, 25, 255))]), tile)
-    draw = ImageDraw.Draw(icon)
-    draw.rounded_rectangle(pixels((5.5, 5.5, 122.5, 122.5)), radius=79,
-                           outline=(100, 61, 71, 255), width=3)
-    draw.rounded_rectangle(pixels((14, 14, 114, 114)), radius=54,
-                           outline=(67, 45, 59, 255), width=2)
+    if tile_background:
+        tile = Image.new("L", (SIZE, SIZE))
+        ImageDraw.Draw(tile).rounded_rectangle(pixels((5, 5, 123, 123)), radius=81, fill=255)
+        paint(icon, gradient([(0, (48, 30, 43, 255)), (1, (20, 13, 25, 255))]), tile)
+        draw = ImageDraw.Draw(icon)
+        draw.rounded_rectangle(pixels((5.5, 5.5, 122.5, 122.5)), radius=79,
+                               outline=(100, 61, 71, 255), width=3)
+        draw.rounded_rectangle(pixels((14, 14, 114, 114)), radius=54,
+                               outline=(67, 45, 59, 255), width=2)
 
     outer = flame_mask([
         (35, 91),
@@ -114,14 +115,19 @@ def main():
     static = logo(0).resize((256, 256), Image.Resampling.LANCZOS)
     static.save(ASSETS / "logo.png")
     static.save(ASSETS / "logo.ico", sizes=[(size, size) for size in (16, 32, 48, 64, 128, 256)])
+    logo(0, tile_background=False).resize((256, 256), Image.Resampling.LANCZOS).save(ASSETS / "logo-flame.png")
     frames = []
     for index in range(24):
-        frame = logo(math.tau * index / 24).resize((192, 192), Image.Resampling.LANCZOS)
-        background = Image.new("RGBA", frame.size, (22, 16, 25, 255))
-        background.alpha_composite(frame)
-        frames.append(background.convert("RGB"))
+        frame = logo(math.tau * index / 24, tile_background=False).resize((256, 256), Image.Resampling.LANCZOS)
+        # GIF has a single transparent index. Keep the soft glow in the PNG and
+        # use the same clean silhouette in each frame of the animation.
+        transparent = frame.getchannel("A").point(lambda value: 255 if value < 128 else 0)
+        indexed = frame.convert("RGB").quantize(colors=255, dither=Image.Dither.NONE)
+        indexed.paste(255, mask=transparent)
+        frames.append(indexed)
     frames[0].save(ASSETS / "logo-animated.gif", save_all=True,
-                   append_images=frames[1:], duration=80, loop=0, disposal=2)
+                   append_images=frames[1:], duration=80, loop=0, disposal=2,
+                   transparency=255, background=255, optimize=False)
 
 
 if __name__ == "__main__":

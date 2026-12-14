@@ -59,6 +59,7 @@
     <ClInclude Include="Version.h" />
     <ResourceCompile Include="App.rc" />
     <RuntimeContent Include="..\assets\logo.png" />
+    <RuntimeContent Include="..\assets\logo-flame.png" />
     <RuntimeContent Include="..\assets\logo-animated.gif" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

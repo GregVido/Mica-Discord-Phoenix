@@ -50,3 +50,23 @@ Filename: "{app}\MicaDiscordPhoenix.exe"; Description: "Open Mica Discord Phoeni
 
 [UninstallRun]
 Filename: "{app}\MicaDiscordPhoenix.exe"; Parameters: "--remove-shortcuts"; Flags: runhidden waituntilterminated; RunOnceId: "RestoreDiscordShortcuts"
+
+[Code]
+function OpenMonitorEvent(Access, InheritHandle: LongWord; Name: String): THandle;
+  external 'OpenEventW@kernel32.dll stdcall';
+function SignalMonitorEvent(Event: THandle): LongWord;
+  external 'SetEvent@kernel32.dll stdcall';
+function CloseMonitorEvent(Event: THandle): LongWord;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var StopEvent: THandle;
+begin
+  Result := '';
+  StopEvent := OpenMonitorEvent(2, 0, 'Local\MicaDiscordPhoenix.WatcherStop');
+  if StopEvent <> 0 then begin
+    SignalMonitorEvent(StopEvent);
+    CloseMonitorEvent(StopEvent);
+    Sleep(200);
+  end;
+end;

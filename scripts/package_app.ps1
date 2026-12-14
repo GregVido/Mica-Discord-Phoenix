@@ -22,7 +22,7 @@ if (!$InnoCompiler) {
 }
 if (!(Test-Path -LiteralPath $InnoCompiler -PathType Leaf)) { throw 'Inno Setup 6 is required to package the app.' }
 
-$required = @('MicaDiscordPhoenix.exe', 'Microsoft.UI.Xaml.dll', 'logo-animated.gif')
+$required = @('MicaDiscordPhoenix.exe', 'Microsoft.UI.Xaml.dll', 'logo-animated.gif', 'logo-flame.png')
 foreach ($file in $required) {
     if (!(Test-Path -LiteralPath (Join-Path $BuildDirectory $file) -PathType Leaf)) { throw "Build output is missing $file" }
 }

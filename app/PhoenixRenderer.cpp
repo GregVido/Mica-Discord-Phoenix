@@ -31,6 +31,7 @@ constexpr uint32_t SceneQuadList = 0x6C8;
 constexpr uint32_t EmptyFrameHost = 0x310;
 constexpr uint32_t CompositionHwnd = 0x10;
 constexpr uint32_t CompositionTopmost = 0x18;
+constexpr UINT GpuiForceFrame = WM_USER + 5;
 
 template <typename T>
 bool Read(HANDLE process, uintptr_t address, T& result)
@@ -179,7 +180,19 @@ private:
                     finished = Result{*job.material, false};
                 }
             }
-            if (job.repaint) RedrawWindow(job.window, nullptr, nullptr, RDW_INVALIDATE | RDW_INTERNALPAINT);
+            if (job.repaint) {
+                // GPUI caches rendered tiles across paints. Reallocate its client rendering
+                // surface, then restore the true client size without moving the HWND.
+                RECT client{};
+                if (!IsIconic(job.window) && GetClientRect(job.window, &client) &&
+                    client.right > 1 && client.bottom > 1 && client.right <= USHRT_MAX && client.bottom <= USHRT_MAX) {
+                    auto const sizeState = IsZoomed(job.window) ? SIZE_MAXIMIZED : SIZE_RESTORED;
+                    PostMessageW(job.window, WM_SIZE, sizeState, MAKELPARAM(client.right - 1, client.bottom));
+                    PostMessageW(job.window, WM_SIZE, sizeState, MAKELPARAM(client.right, client.bottom));
+                }
+                PostMessageW(job.window, GpuiForceFrame, 0, 0);
+                RedrawWindow(job.window, nullptr, nullptr, RDW_INVALIDATE | RDW_INTERNALPAINT);
+            }
             if (finished) {
                 lock.lock();
                 result = finished;
@@ -217,16 +230,14 @@ PROCESS_INFORMATION Start(std::filesystem::path const& executable, DWORD flags)
     return process;
 }
 
-void RunWindowOnly(std::filesystem::path const& executable, Profile profile, LiveProfile& live, RenderStatus const& status)
+void RunWindowOnly(DWORD pid, HANDLE process, Profile profile, LiveProfile& live, RenderStatus const& status)
 {
-    auto const child = Start(executable, 0);
-    winrt::handle process{child.hProcess}, thread{child.hThread};
-    status(L"Window effects only · This Phoenix renderer has changed. Its application surfaces may stay opaque.");
+    status(L"Window effects only · Native surfaces are unavailable for this Discord installation.");
     HWND previous{};
     auto current = Material::Solid;
-    while (WaitForSingleObject(process.get(), 150) == WAIT_TIMEOUT) {
+    while (WaitForSingleObject(process, 150) == WAIT_TIMEOUT) {
         if (auto changed = live.Read()) profile = *changed;
-        WindowSearch search{child.dwProcessId};
+        WindowSearch search{pid};
         EnumWindows(FindWindowForPid, reinterpret_cast<LPARAM>(&search));
         if (!search.window) continue;
         auto const material = profile.hdr == HdrPolicy::Solid || (profile.hdr == HdrPolicy::Automatic && IsHdr(search.window))
@@ -319,7 +330,8 @@ private:
     void Configure(bool initialized)
     {
         if (!initialized && layout.windowEntry) {
-            slots = {{{Point::Window, base + layout.windowEntry}, {}, {}, {}}};
+            slots = {{{Point::Window, base + layout.windowEntry}, {Point::Draw, base + layout.draw},
+                      {Point::Prepare, base + layout.prepare}, {Point::Restore, base + layout.restore}}};
         } else {
             slots = {{{Point::Draw, base + layout.draw}, {Point::Prepare, base + layout.prepare},
                       {Point::Restore, base + layout.restore}, {Point::LowerRoot, translucent ? lowerRoot : 0}}};
@@ -403,7 +415,7 @@ private:
     void SelectWindow(CONTEXT& context, DWORD caller)
     {
         auto const candidate = reinterpret_cast<HWND>(context.Rdi);
-        if (!PhoenixWindow(candidate)) return;
+        if (!PhoenixWindow(candidate) || (window && window != candidate && IsWindow(window))) return;
         window = candidate;
         hdrProtected = profile.hdr == HdrPolicy::Automatic && IsHdr(window);
         translucent = lowerRoot && profile.material != Material::Solid && profile.hdr != HdrPolicy::Solid && !hdrProtected;
@@ -432,7 +444,7 @@ private:
     {
         HWND target{};
         if (!Read(process.get(), context.Rcx + RendererWindow, target)) return;
-        if (!window && PhoenixWindow(target)) window = target;
+        if ((!window || !IsWindow(window)) && PhoenixWindow(target)) window = target;
         if (!window || target != window) return;
         renderer = context.Rcx;
         if (translucent) context.R8 = 2;
@@ -440,7 +452,15 @@ private:
 
     void Prepare(CONTEXT const& context, DWORD id)
     {
-        if (!renderer || context.Rdx != renderer || !context.R8 || !IsWindow(window)) return;
+        if (!context.R8) return;
+        if (!renderer || !IsWindow(window)) {
+            HWND target{};
+            if (!Read(process.get(), context.Rdx + RendererWindow, target) || !PhoenixWindow(target) ||
+                (IsWindow(window) && target != window)) return;
+            window = target;
+            renderer = context.Rdx;
+        }
+        if (context.Rdx != renderer) return;
         if (restoreAddress) Restore();
         struct QuadList { uintptr_t address; size_t length; } list{};
         if (!Read(process.get(), context.R8 + SceneQuadList, list) || !list.address || !list.length || list.length > 4096) return;
@@ -562,16 +582,44 @@ private:
 
 }
 
-void RunPhoenix(std::filesystem::path const& executable, Profile const& initial, LiveProfile& live, RenderStatus const& status)
+void RunPhoenix(std::filesystem::path const& executable, bool native, Profile const& initial,
+                LiveProfile& live, RenderStatus const& status)
 {
-    auto const layout = FindPhoenixLayout(executable);
+    auto const layout = native ? FindPhoenixLayout(executable) : PhoenixLayout{};
     if (!layout.HasPalette()) {
-        RunWindowOnly(executable, initial, live, status);
+        auto const child = Start(executable, 0);
+        winrt::handle process{child.hProcess}, thread{child.hThread};
+        RunWindowOnly(child.dwProcessId, process.get(), initial, live, status);
         return;
     }
 
     auto const probe = layout.windowEntry ? ProbeComposition() : CompositionProbe{};
     SceneSession session(layout, probe, Start(executable, DEBUG_ONLY_THIS_PROCESS), initial, live, status);
+    session.Run();
+}
+
+void AttachPhoenix(unsigned long pid, std::filesystem::path const& executable, PhoenixLayout const& layout,
+                   Profile const& initial, LiveProfile& live, RenderStatus const& status)
+{
+    DWORD const access = PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE |
+                         (layout.HasPalette() ? PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION : 0);
+    winrt::handle process{OpenProcess(access, FALSE, pid)};
+    if (!process) winrt::throw_last_error();
+    wchar_t image[32768]{};
+    auto length = static_cast<DWORD>(std::size(image));
+    if (!QueryFullProcessImageNameW(process.get(), 0, image, &length) ||
+        CompareStringOrdinal(image, static_cast<int>(length), executable.c_str(), -1, TRUE) != CSTR_EQUAL ||
+        WaitForSingleObject(process.get(), 0) != WAIT_TIMEOUT) return;
+    if (!layout.HasPalette()) {
+        RunWindowOnly(pid, process.get(), initial, live, status);
+        return;
+    }
+    if (!DebugActiveProcess(pid)) winrt::throw_last_error();
+    auto const probe = layout.windowEntry ? ProbeComposition() : CompositionProbe{};
+    PROCESS_INFORMATION attached{};
+    attached.dwProcessId = pid;
+    attached.hProcess = process.detach();
+    SceneSession session(layout, probe, attached, initial, live, status);
     session.Run();
 }
 

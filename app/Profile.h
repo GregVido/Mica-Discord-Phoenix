@@ -13,7 +13,7 @@ namespace mica {
 
 enum class Material : uint32_t { Acrylic = 3, Mica = 2, MicaAlt = 4, Solid = 1 };
 enum class HdrPolicy : uint32_t { Automatic, Solid, Experimental };
-enum Area { WindowBase, TitleBar, Servers, Channels, Chat, Members, Composer, Account, Controls, AreaCount };
+enum Area { WindowBase, TitleBar, Servers, Channels, Chat, Members, Composer, Account, Controls, ProfileCard, AreaCount };
 
 struct PaletteEntry {
     uint32_t rgb;
@@ -25,9 +25,10 @@ struct Profile {
     Material material{Material::Acrylic};
     HdrPolicy hdr{HdrPolicy::Automatic};
     bool keepBackdropInBackground{};
+    bool protectChatText{true};
     std::array<PaletteEntry, AreaCount> palette{{
         {0x17131B, 28}, {0x211923, 48}, {0x1D1620, 46}, {0x211923, 48}, {0x241B26, 52},
-        {0x211923, 60}, {0x302435, 80}, {0x2C2231, 76}, {0x382A3B, 88},
+        {0x211923, 60}, {0x302435, 80}, {0x2C2231, 76}, {0x382A3B, 88}, {0x302332, 92},
     }};
     bool operator==(Profile const&) const = default;
 };

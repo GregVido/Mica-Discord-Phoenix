@@ -25,6 +25,7 @@
 - Turn on **Keep backdrop visible in the background** in **Appearance** to keep the selected material visible while working in another app. **Save profile** keeps this preference for your next Discord launch.
 - Start with **Graphite**, **Ember**, **Glacier**, or **High contrast**. Set a color and opacity for each of the nine surfaces, including chat, the server rail, sidebars and composer.
 - Adjust a color, opacity or translucent backdrop while Discord is in the background. Managed clients redraw automatically. **Use this look in Discord** saves your current look for future launches.
+- **Keep chat text readable** adds contrast behind messages and usernames as you lower **Main content** opacity. **Profile card background** has a separate color and opacity for Discord profile popups.
 - Use **Automatic** HDR protection to keep text readable. On HDR it applies your colors with opaque surfaces. **Allow translucency on HDR** is experimental.
 
 ## Quick start

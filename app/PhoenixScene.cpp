@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 
 namespace mica {
 namespace {
@@ -40,6 +41,64 @@ bool Root(SceneQuad const& quad, SceneRect const& window)
            std::abs(shape.width - window.width) < 1 && std::abs(shape.height - window.height) < 1 &&
            std::abs(quad.clip.width - shape.width) < 1 && std::abs(quad.clip.height - shape.height) < 1 &&
            quad.color.alpha == 1;
+}
+
+bool SameBounds(SceneRect const& a, SceneRect const& b)
+{
+    return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height;
+}
+
+constexpr size_t RoundedPanelQuads = 5;
+
+std::optional<size_t> FindProfilePanel(std::span<SceneQuad const> quads, float width, float scale, uint32_t minimumOrder)
+{
+    // GPUI draws rounded panels as one inner clip and four edge clips over the same bounds.
+    for (size_t i = 1; i + RoundedPanelQuads <= quads.size(); ++i) {
+        auto const& panel = quads[i];
+        auto const& bounds = panel.bounds;
+        auto const& clip = panel.clip;
+        if (panel.order < minimumOrder || std::abs(bounds.width - width * scale) > 1.5f * scale ||
+            bounds.height < 155 * scale || !Dark(panel) || panel.color.alpha != 1 ||
+            clip.x <= bounds.x || clip.y <= bounds.y || clip.width < bounds.width * .9f ||
+            clip.height < bounds.height * .9f || clip.width >= bounds.width || clip.height >= bounds.height) continue;
+
+        auto const edges = quads.subspan(i + 1, RoundedPanelQuads - 1);
+        auto const matches = std::ranges::all_of(edges, [&](SceneQuad const& edge) {
+            return edge.order == panel.order && SameBounds(edge.bounds, bounds) && Dark(edge) && edge.color.alpha == 1;
+        });
+        if (matches && edges[0].clip.width == bounds.width && edges[1].clip.width == bounds.width &&
+            edges[2].clip.width < 18 * scale && edges[3].clip.width < 18 * scale) return i;
+    }
+    return std::nullopt;
+}
+
+std::optional<size_t> FindFullProfile(std::span<SceneQuad const> quads, std::optional<size_t> details,
+                                      SceneRect const& window, float scale)
+{
+    if (!details) return std::nullopt;
+    auto const& panel = quads[*details];
+    for (size_t i = 2; i < *details; ++i) {
+        auto const& dimmer = quads[i - 1];
+        auto const& surface = quads[i];
+        auto const& area = surface.bounds;
+        if (dimmer.order != surface.order || !SameBounds(dimmer.bounds, window) ||
+            dimmer.color.lightness != 0 || !Dark(dimmer) || dimmer.color.alpha >= 1 ||
+            panel.order != surface.order + 1 || !Dark(surface) || surface.color.alpha != 1) continue;
+        if (std::abs(area.width - 962 * scale) < 2 * scale && SameBounds(area, surface.clip) &&
+            panel.bounds.x >= area.x && panel.bounds.x + panel.bounds.width <= area.x + area.width) return i;
+    }
+    return std::nullopt;
+}
+
+SceneColor LegibleChat(SceneColor color, bool addScrim)
+{
+    color.lightness = std::min(color.lightness, .30f);
+    if (addScrim) {
+        auto const scrim = .54f * (1 - color.alpha);
+        color.lightness = (color.lightness * color.alpha + .08f * scrim) / (color.alpha + scrim);
+        color.alpha += scrim;
+    }
+    return color;
 }
 
 Area Classify(SceneRect const& bounds, SceneRect const& window, float railWidth,
@@ -99,13 +158,35 @@ bool TintScene(std::span<SceneQuad> quads, Profile const& profile, float scale, 
 
     auto const split = quads.size() >= 3 && Root(quads[1], size) && Root(quads[2], size) &&
                        Dark(quads[1]) && Dark(quads[2]) && quads[1].order == quads[0].order && quads[2].order == quads[0].order;
+    auto const popout = FindProfilePanel(quads, 300, scale, quads[0].order + 1);
+    auto const details = FindProfilePanel(quads, 400, scale, quads[0].order + 1);
+    auto const fullProfile = FindFullProfile(quads, details, size, scale);
+    bool chatScrim{};
     unsigned roots = 0;
     for (size_t i = 0; i < quads.size(); ++i) {
         auto& quad = quads[i];
         if (!Dark(quad)) continue;
+        if (i == fullProfile || (popout && i >= *popout && i < *popout + RoundedPanelQuads)) {
+            quad.color = colors[ProfileCard];
+            continue;
+        }
+        if (fullProfile && details && i >= *details && i < *details + RoundedPanelQuads) {
+            quad.color.alpha = 0; // The outer profile already supplies the selected background.
+            continue;
+        }
         if (!Root(quad, size)) {
+            if (SameBounds(quad.bounds, size)) continue; // Keep full-window overlays at their native opacity.
             auto const area = Classify(quad.bounds, size, rail, navigation, title, scale);
-            if (area != AreaCount) quad.color = colors[area];
+            if (area == AreaCount) continue;
+            auto color = colors[area];
+            auto const& bounds = quad.bounds;
+            if (area == Chat && profile.protectChatText && quad.order == quads[0].order &&
+                std::abs(bounds.x - navigation) <= 5 * scale && bounds.y <= title + 58 * scale &&
+                bounds.height >= size.height * .55f) {
+                color = LegibleChat(color, !opaque && !chatScrim);
+                chatScrim = true;
+            }
+            quad.color = color;
         } else if (split && i == 1) {
             quad.bounds = quad.clip = {0, 0, size.width, title};
             quad.color = colors[TitleBar];

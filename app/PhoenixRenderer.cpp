@@ -591,7 +591,8 @@ private:
         nextRefresh = now + 50ms;
         bool const first = colored && !reported;
         if (auto const change = live.Read(); change && *change != profile) {
-            bool const redraw = change->palette != profile.palette || change->material != profile.material || change->hdr != profile.hdr;
+            bool const redraw = change->palette != profile.palette || change->material != profile.material ||
+                                change->hdr != profile.hdr || change->protectChatText != profile.protectChatText;
             profile = *change;
             if (redraw) {
                 ++profileRevision;

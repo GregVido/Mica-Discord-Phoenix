@@ -26,11 +26,12 @@ namespace {
 
 using namespace winrt;
 using namespace Windows::Data::Json;
-constexpr auto MapName = L"Local\\MicaDiscordPhoenix.LiveProfile.2";
-constexpr auto LockName = L"Local\\MicaDiscordPhoenix.LiveProfileLock.2";
+constexpr auto MapName = L"Local\\MicaDiscordPhoenix.LiveProfile.3";
+constexpr auto LockName = L"Local\\MicaDiscordPhoenix.LiveProfileLock.3";
 constexpr auto ThemeFormat = L"mica-discord-phoenix-theme";
 constexpr size_t MaxThemes = 128;
-constexpr std::array Keys{L"Window", L"Title", L"Servers", L"Channels", L"Chat", L"Members", L"Composer", L"Account", L"Controls"};
+constexpr std::array Keys{L"Window", L"Title", L"Servers", L"Channels", L"Chat", L"Members", L"Composer", L"Account", L"Controls", L"ProfileCard"};
+static_assert(Keys.size() == AreaCount);
 constexpr std::array Materials{Material::Acrylic, Material::Mica, Material::MicaAlt, Material::Solid};
 constexpr std::array Policies{HdrPolicy::Automatic, HdrPolicy::Solid, HdrPolicy::Experimental};
 
@@ -108,6 +109,7 @@ Profile DecodeProfile(JsonObject const& document)
     auto const material = document.GetNamedString(L"backdrop", L"acrylic");
     auto const hdr = document.GetNamedString(L"hdr", L"auto");
     profile.keepBackdropInBackground = document.GetNamedBoolean(L"keepBackdropInBackground", false);
+    profile.protectChatText = document.GetNamedBoolean(L"protectChatText", profile.protectChatText);
     for (auto value : Materials) if (material == MaterialName(value)) profile.material = value;
     for (auto value : Policies) if (hdr == HdrName(value)) profile.hdr = value;
 
@@ -129,6 +131,7 @@ JsonObject EncodeProfile(Profile const& profile)
     document.SetNamedValue(L"backdrop", JsonValue::CreateStringValue(MaterialName(profile.material)));
     document.SetNamedValue(L"hdr", JsonValue::CreateStringValue(HdrName(profile.hdr)));
     document.SetNamedValue(L"keepBackdropInBackground", JsonValue::CreateBooleanValue(profile.keepBackdropInBackground));
+    document.SetNamedValue(L"protectChatText", JsonValue::CreateBooleanValue(profile.protectChatText));
     JsonObject areas;
     for (size_t i = 0; i < Keys.size(); ++i) {
         JsonObject area;

@@ -52,7 +52,7 @@ struct SurfaceStyle {
 
 constexpr std::array<wchar_t const*, mica::AreaCount> SurfaceLabels{
     L"Window base", L"Title bar and header", L"Server rail", L"Channels and DMs", L"Main content",
-    L"Members and profile", L"Message composer", L"Account and voice controls", L"Cards and controls",
+    L"Members list", L"Message composer", L"Account and voice controls", L"Cards and controls", L"Profile card background",
 };
 
 struct Preset {
@@ -62,13 +62,13 @@ struct Preset {
 
 constexpr Preset Presets[]{
     {L"Graphite", {{L"#14171D",32},{L"#1C2028",55},{L"#171B22",52},{L"#20242B",56},{L"#22262F",58},
-                   {L"#20252F",64},{L"#2B313D",82},{L"#29313A",76},{L"#343B48",88}}},
+                   {L"#20252F",64},{L"#2B313D",82},{L"#29313A",76},{L"#343B48",88},{L"#242A35",92}}},
     {L"Ember", {{L"#1B1319",34},{L"#3B2326",61},{L"#352026",57},{L"#302024",59},{L"#321D24",58},
-                {L"#35232A",64},{L"#4A2B31",85},{L"#43262D",79},{L"#513338",88}}},
+                {L"#35232A",64},{L"#4A2B31",85},{L"#43262D",79},{L"#513338",88},{L"#3B252C",92}}},
     {L"Glacier", {{L"#111C2A",28},{L"#20364C",55},{L"#162B40",50},{L"#1B3046",54},{L"#162941",50},
-                  {L"#223A52",61},{L"#233B56",80},{L"#22354D",75},{L"#2C4664",85}}},
+                  {L"#223A52",61},{L"#233B56",80},{L"#22354D",75},{L"#2C4664",85},{L"#22354D",92}}},
     {L"High contrast", {{L"#101117",60},{L"#161921",79},{L"#13161E",79},{L"#171922",83},{L"#181A22",86},
-                        {L"#181B25",88},{L"#222631",94},{L"#212530",93},{L"#272D3A",96}}},
+                        {L"#181B25",88},{L"#222631",94},{L"#212530",93},{L"#272D3A",96},{L"#181B25",100}}},
 };
 
 TextBlock Text(std::wstring_view value, double size = 14)
@@ -231,6 +231,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
     ToggleSwitch startup;
     ToggleSwitch redirect;
     ToggleSwitch keepBackdrop;
+    ToggleSwitch protectChatText;
     Grid root;
     Grid pages;
     std::array<UIElement, 3> pageViews{nullptr, nullptr, nullptr};
@@ -354,6 +355,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         materials.SelectionChanged([this](auto const&, auto const&) { QueueLive(); });
         hdr.SelectionChanged([this](auto const&, auto const&) { QueueLive(); });
         keepBackdrop.Toggled([this](auto const&, auto const&) { QueueLive(); });
+        protectChatText.Toggled([this](auto const&, auto const&) { QueueLive(); });
         preset.SelectionChanged([this](auto const&, auto const&) {
             auto const selected = preset.SelectedIndex();
             if (selected < 1) return;
@@ -598,6 +600,10 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         hint.Foreground(Brush(L"#C9B6C7"));
         hint.Margin({0, 0, 0, 6});
         palette.Children().Append(hint);
+        protectChatText.Header(box_value(L"Keep chat text readable"));
+        Automation::AutomationProperties::SetHelpText(protectChatText,
+            L"Adds a dark layer behind messages and usernames when the main content is translucent.");
+        palette.Children().Append(protectChatText);
         for (size_t i = 0; i < rows.size(); ++i) palette.Children().Append(BuildRow(i));
         auto reset = Action(L"Reset palette", [this] { LoadDefaultPalette(); });
         reset.Margin({0, 9, 0, 0});
@@ -1034,6 +1040,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
     {
         preset.SelectedIndex(0);
         constexpr mica::Profile defaults;
+        protectChatText.IsOn(defaults.protectChatText);
         for (size_t i = 0; i < rows.size(); ++i) {
             auto const style = defaults.palette[i];
             SetStyle(i, mica::FormatRgb(style.rgb), style.opacity);
@@ -1055,6 +1062,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
             if (profile.hdr == HdrOptions[i]) hdr.SelectedIndex(static_cast<int>(i));
         }
         keepBackdrop.IsOn(profile.keepBackdropInBackground);
+        protectChatText.IsOn(profile.protectChatText);
         for (size_t i = 0; i < rows.size(); ++i) {
             auto const area = profile.palette[i];
             SetStyle(i, mica::FormatRgb(area.rgb), area.opacity);
@@ -1067,6 +1075,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         profile.material = Materials.at(materials.SelectedIndex());
         profile.hdr = HdrOptions.at(hdr.SelectedIndex());
         profile.keepBackdropInBackground = keepBackdrop.IsOn();
+        profile.protectChatText = protectChatText.IsOn();
         for (size_t i = 0; i < rows.size(); ++i) {
             auto const color = rows[i].picker.Color();
             auto const rgb = (static_cast<uint32_t>(color.R) << 16) | (static_cast<uint32_t>(color.G) << 8) | color.B;

@@ -1,7 +1,10 @@
 #include "../app/PhoenixLayout.h"
 #include "../app/PhoenixScene.h"
 
+#include <windows.h>
+#include <winrt/base.h>
 #include <array>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 
@@ -45,11 +48,56 @@ void TestPalette()
     Check(mica::TintScene(scene, profile, 1, true) && scene[0].color.alpha == 1, "HDR protection must preserve opaque window base");
 }
 
+void TestThemes()
+{
+    struct Scratch {
+        std::filesystem::path root = std::filesystem::temp_directory_path() /
+            (L"MicaDiscordPhoenix-tests-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+        std::filesystem::path library = root / L"themes.json";
+        std::filesystem::path exported = root / L"export.json";
+        std::filesystem::path legacy = root / L"legacy.json";
+        ~Scratch() {
+            std::error_code ignore;
+            for (auto const& file : {library, exported, legacy, root}) std::filesystem::remove(file, ignore);
+        }
+    } scratch;
+
+    mica::Profile profile;
+    profile.material = mica::Material::MicaAlt;
+    profile.keepBackdropInBackground = true;
+    profile.palette[mica::Chat] = {0xFF985A, 42};
+    std::vector<mica::Theme> themes{{L"Amber", profile}};
+    Check(mica::LoadThemes(scratch.library).empty(), "A missing library must start empty");
+    mica::SaveThemes(scratch.library, {}, themes);
+    Check(mica::LoadThemes(scratch.library) == themes, "The library must preserve the full theme");
+    auto renamed = themes;
+    renamed.front().name = L"Amber Night";
+    mica::SaveThemes(scratch.library, themes, renamed);
+    bool staleRejected = false;
+    try { mica::SaveThemes(scratch.library, themes, {}); }
+    catch (winrt::hresult_error const&) { staleRejected = true; }
+    Check(staleRejected, "A stale editor must not overwrite the library");
+    mica::ExportTheme(scratch.exported, renamed.front());
+    Check(mica::ImportTheme(scratch.exported) == renamed.front(), "An exported theme must round-trip");
+    std::ofstream(scratch.legacy) << R"({"backdrop":"mica","areas":{"Chat":{"color":"#FF985A","opacity":42}}})";
+    auto const imported = mica::ImportTheme(scratch.legacy);
+    Check(imported.profile.material == mica::Material::Mica && imported.profile.palette[mica::Chat] == profile.palette[mica::Chat],
+          "A saved profile from an earlier version must import");
+    mica::SaveThemes(scratch.library, renamed, {});
+    Check(mica::LoadThemes(scratch.library).empty(), "Deleting the last theme must leave an empty library");
+}
+
 }
 
 int main()
 {
-    try { TestRelocatedSignatures(); TestPalette(); }
+    try {
+        winrt::init_apartment();
+        TestRelocatedSignatures();
+        TestPalette();
+        TestThemes();
+    }
+    catch (winrt::hresult_error const& error) { std::cerr << winrt::to_string(error.message()) << '\n'; return 1; }
     catch (std::exception const& error) { std::cerr << error.what() << '\n'; return 1; }
-    std::cout << "Native layout and live-palette tests passed.\n";
+    std::cout << "Native layout, live palette and theme library tests passed.\n";
 }

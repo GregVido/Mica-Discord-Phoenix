@@ -7,6 +7,7 @@
 #include <string>
 #include <optional>
 #include <string_view>
+#include <vector>
 
 namespace mica {
 
@@ -37,6 +38,19 @@ std::wstring_view MaterialName(Material material);
 std::wstring_view HdrName(HdrPolicy policy);
 Profile LoadProfile(std::filesystem::path const& path);
 void SaveProfile(std::filesystem::path const& path, Profile const& profile);
+
+struct Theme {
+    std::wstring name;
+    Profile profile;
+    bool operator==(Theme const&) const = default;
+};
+
+std::wstring ThemeName(std::wstring_view input);
+bool SameThemeName(std::wstring_view first, std::wstring_view second);
+std::vector<Theme> LoadThemes(std::filesystem::path const& path);
+void SaveThemes(std::filesystem::path const& path, std::vector<Theme> const& previous, std::vector<Theme> const& themes);
+Theme ImportTheme(std::filesystem::path const& path);
+void ExportTheme(std::filesystem::path const& path, Theme const& theme);
 
 class LiveProfile {
 public:

@@ -7,7 +7,11 @@
 
 namespace mica {
 
-using RenderStatus = std::function<void(std::wstring_view)>;
+enum class RenderPhase { Pending, Native, WindowOnly };
+struct RenderStatus {
+    std::function<void(std::wstring_view, RenderPhase)> report;
+    void operator()(std::wstring_view message, RenderPhase phase = RenderPhase::Pending) const { report(message, phase); }
+};
 void RunPhoenix(std::filesystem::path const& executable, bool native, Profile const& initial,
                 LiveProfile& live, RenderStatus const& status);
 void AttachPhoenix(unsigned long pid, std::filesystem::path const& executable, PhoenixLayout const& layout,

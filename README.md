@@ -3,7 +3,7 @@
 
   <h1>Mica Discord Phoenix</h1>
 
-  <p>Windows 11 backdrops and a custom surface palette for Discord Phoenix.</p>
+  <p>Windows 11 backdrops, a shareable theme library, and live Discord controls.</p>
 
   <a href="https://github.com/GregVido/Mica-Discord-Phoenix/releases/latest"><strong>Download for Windows</strong></a>
   · <a href="#quick-start">Quick start</a>
@@ -16,7 +16,7 @@
 
 <details>
   <summary>See the WinUI settings</summary>
-  <p align="center"><img src="assets/app-preview.jpg" width="720" alt="Mica Discord Phoenix settings with backdrop choices, HDR protection, palette presets, and individual surface controls"></p>
+  <p align="center"><img src="assets/app-preview.jpg" width="900" alt="Mica Discord Phoenix theme library with backdrop, opacity and color controls"></p>
 </details>
 
 ## Make it yours
@@ -24,18 +24,24 @@
 - Pick **Acrylic**, **Mica**, **Mica Alt**, or **Solid** in the WinUI 3 app.
 - Turn on **Keep backdrop visible in the background** in **Appearance** to keep the selected material visible while working in another app. **Save profile** keeps this preference for your next Discord launch.
 - Start with **Graphite**, **Ember**, **Glacier**, or **High contrast**. Set a color and opacity for each of the nine surfaces, including chat, the server rail, sidebars and composer.
-- Adjust a color, opacity or translucent backdrop while Discord is in the background. The active Discord window redraws automatically. **Save profile** keeps your edits for the next launch.
+- Adjust a color, opacity or translucent backdrop while Discord is in the background. Managed clients redraw automatically. **Use this look in Discord** saves your current look for future launches.
 - Use **Automatic** HDR protection to keep text readable. On HDR it applies your colors with opaque surfaces. **Allow translucency on HDR** is experimental.
 
 ## Quick start
 
 1. Install **Mica-Discord-Phoenix-Setup-x64.exe** from [GitHub Releases](https://github.com/GregVido/Mica-Discord-Phoenix/releases/latest). It includes the native renderer and the WinUI runtime.
 2. Use **Windows 11 x64 (22H2 or later)** and the native Discord Phoenix client in the default dark theme. The native renderer needs no WinDbg, CDB or Python installation.
-3. Open **Mica Discord Phoenix Settings**. Under **Launch & updates**, choose your **Channel**. The app lists Discord, Canary, PTB, and Development and shows what is installed for the selected channel.
-4. Quit Discord from the notification area, choose your look, and select **Save and open Discord**.
-5. Turn on **Apply effects when Discord opens normally** to use Discord's own executable or shortcut. The monitor starts immediately and runs again whenever you sign in to Windows. You can also launch from **Discord with Mica** or have Mica open themed Discord at sign-in.
+3. Open **Mica Discord Phoenix Settings** and go to **Installations**. Select **Install effects** for a detected client. Discord, Canary, PTB, and Development can be configured individually when installed on the PC.
+4. Mica closes the selected client if it is running, starts the monitor, and opens Discord through its official launcher. The status shows when effects are active. On Stable the app uses %LOCALAPPDATA%\Discord\Discord.exe when present.
+5. To change the look, open **Themes**. Click **Use this look in Discord** to save it across your managed clients. To undo the integration for one client, choose **Remove effects** on its installation card.
 
-The monitor follows the selected channel, including when a Discord update changes its version folder. Mica applies the profile in memory and keeps Discord's installed files intact. If Discord already had a window when Mica connected, restart it with the monitor running or use **Save and open Discord** after quitting Discord to initialize the native backdrop. If you enable Mica's option to open Discord at sign-in, turn off Discord's own sign-in launch to avoid duplicate launches.
+The monitor follows updates to registered clients. Effects are applied in memory, and each client keeps its original executable and files. If Mica attaches to a window late, use **Restart with effects** to initialize its native backdrop. **Settings** includes optional Windows sign-in and shortcut controls.
+
+## Theme library
+
+- **New theme** saves the current editor under a name. Choose a saved theme to load it, then use **Save changes**, **Rename**, or **Delete** to manage it.
+- **Export** writes the displayed theme to a JSON file. **Import** adds a shared theme or an older Mica profile to your library. If a name already exists, the imported theme gets a numbered suffix.
+- **Use this look in Discord** saves the theme for future launches. The library stores your saved themes separately from the active look.
 
 ## Discord compatibility
 
@@ -43,16 +49,16 @@ Mica checks the rendering layout of the installed Discord build. Compatible buil
 
 ## Updates
 
-The app checks GitHub Releases when settings open. To install a newer version, open **Launch & updates**, quit any Mica-managed Discord session, and select **Download and install**. The app verifies the installer against GitHub's published SHA-256 digest before opening it. Your profile and eligible Mica shortcuts carry over.
+The app checks GitHub Releases when it opens. To install a newer version, open **Settings**, quit any Mica-managed Discord sessions, and select **Download and install**. The app verifies the installer against GitHub's published SHA-256 digest before opening it. Your themes, active profile, and client registrations carry over.
 
 ## Troubleshooting
 
 | What you see | What to check |
 | --- | --- |
 | **HDR protection active** | Your palette is applied to opaque surfaces. Use an SDR display for the transparent backdrop. |
-| **Discord colors are visible but the backdrop is opaque** | Quit Discord completely and reopen it with the monitor enabled or from **Discord with Mica**. |
+| **Discord colors are visible but the backdrop is opaque** | Select **Restart with effects** for that client in **Installations**. |
 | **Window effects only** | The newest installed build has a different renderer layout. Check for a Mica update. |
-| **Renderer stopped** | Select **Open profile and launch log folder** in **Launch & updates**. The files are in `%LOCALAPPDATA%\Mica Discord Phoenix`. |
+| **Effects are inactive** | Select **Open theme files and launch logs** in **Settings** to review the last launch. |
 
 ## Build and release
 

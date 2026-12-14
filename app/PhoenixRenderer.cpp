@@ -268,7 +268,9 @@ void RunWindowOnly(DWORD pid, HANDLE process, Profile profile, LiveProfile& live
         if (search.window != previous || current != backdrop) {
             try {
                 if (!SetBackdrop(search.window, backdrop, search.window == previous ? &current : nullptr, false)) {
-                    status(L"Windows rejected the background backdrop setting.");
+                    status(L"Window effects only · Windows rejected the background setting.", RenderPhase::WindowOnly);
+                } else {
+                    status(L"Window effects only · Native surfaces are unavailable for this Discord installation.", RenderPhase::WindowOnly);
                 }
             }
             catch (winrt::hresult_error const&) { status(L"Phoenix opened with its default appearance. Windows rejected the backdrop."); }
@@ -575,18 +577,18 @@ private:
         }
         bool const paletteApplied = renderedRevision != announcedRevision;
         if (paletteApplied && (desiredSolid != startedSolid || profile.hdr != startProfile.hdr)) {
-            status(L"Palette updated. Reopen Discord to apply the new HDR or Solid mode.");
+            status(L"Palette updated. Reopen Discord to apply the new HDR or Solid mode.", RenderPhase::Native);
         } else if (first || (completion && completion->success) || paletteApplied) {
             if (framed) {
                 auto label = std::wstring(MaterialName(applied.material));
                 label.front() = static_cast<wchar_t>(towupper(label.front()));
                 status(label + (!backgroundAccepted ? L" active · Windows rejected the background backdrop setting"
                     : applied.keepVisible ? L" active · Visible in the background"
-                    : first ? L" active · Native renderer" : L" active · Live palette applied"));
+                    : first ? L" active · Native renderer" : L" active · Live palette applied"), RenderPhase::Native);
             } else if (hdrProtected) {
-                status(L"HDR protection active · Opaque palette");
+                status(L"HDR protection active · Opaque palette", RenderPhase::Native);
             } else {
-                status(L"Opaque palette active · Native renderer");
+                status(L"Opaque palette active · Native renderer", translucent && !backdropFailed ? RenderPhase::Pending : RenderPhase::Native);
             }
         }
         reported = true;

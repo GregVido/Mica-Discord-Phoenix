@@ -4,6 +4,7 @@
 #include <string>
 #include <string_view>
 #include <array>
+#include <vector>
 
 namespace mica {
 
@@ -12,9 +13,21 @@ inline constexpr std::array DiscordChannels{DiscordChannel::Stable, DiscordChann
                                              DiscordChannel::Ptb, DiscordChannel::Development};
 
 std::wstring_view ChannelLabel(DiscordChannel channel);
-std::wstring ChannelAvailability(DiscordChannel channel);
+enum class ClientState { Closed, Open, Applying, Active, WindowOnly };
+struct DiscordClient {
+    DiscordChannel channel;
+    std::filesystem::path launcher;
+    std::wstring build;
+    bool configured;
+    ClientState state;
+    bool visible;
+    bool operator==(DiscordClient const&) const = default;
+};
+
+std::vector<DiscordClient> ScanClients();
+void OpenDiscord(DiscordChannel channel);
+void ConfigureDiscord(DiscordChannel channel, bool enable);
 DiscordChannel SelectedChannel();
-void SelectChannel(DiscordChannel channel);
 bool DirectLaunchEnabled();
 void SetDirectLaunch(bool enabled);
 int WatchDiscord();
@@ -24,7 +37,6 @@ std::filesystem::path Executable();
 void Launch();
 int RunDiscord();
 bool SessionActive();
-std::wstring SessionStatus();
 void OpenDataFolder();
 void OpenFile(std::filesystem::path const& file, wchar_t const* arguments = nullptr);
 void CreateShortcuts();

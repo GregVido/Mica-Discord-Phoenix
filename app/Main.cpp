@@ -1,10 +1,12 @@
 #include "Launcher.h"
+#include "Motion.h"
 #include "Profile.h"
 #include "Updates.h"
 #include "Version.h"
 
 #include <windows.h>
 #include <shellapi.h>
+#include <shobjidl.h>
 #include <microsoft.ui.xaml.window.h>
 #undef GetCurrentTime
 #include <winrt/Microsoft.UI.Dispatching.h>
@@ -18,6 +20,7 @@
 #include <winrt/Microsoft.UI.Xaml.Media.Animation.h>
 #include <winrt/Microsoft.UI.Xaml.Media.Imaging.h>
 #include <winrt/Microsoft.UI.Xaml.Media.h>
+#include <winrt/Microsoft.UI.Xaml.Shapes.h>
 #include <winrt/Microsoft.UI.Xaml.XamlTypeInfo.h>
 #include <winrt/Microsoft.UI.Xaml.h>
 #include <winrt/Windows.Foundation.Collections.h>
@@ -27,6 +30,7 @@
 #include <array>
 #include <cmath>
 #include <chrono>
+#include <memory>
 #include <string_view>
 
 namespace {
@@ -67,10 +71,10 @@ constexpr Preset Presets[]{
                         {L"#181B25",88},{L"#222631",94},{L"#212530",93},{L"#272D3A",96}}},
 };
 
-TextBlock Text(hstring const& value, double size = 14)
+TextBlock Text(std::wstring_view value, double size = 14)
 {
     TextBlock text;
-    text.Text(value);
+    text.Text(hstring(value));
     text.FontSize(size);
     text.TextWrapping(TextWrapping::Wrap);
     return text;
@@ -106,16 +110,21 @@ std::wstring Hex(Windows::UI::Color c)
     return result;
 }
 
-Media::SolidColorBrush Brush(std::wstring_view color) { return Media::SolidColorBrush(Color(color)); }
+Media::SolidColorBrush Brush(std::wstring_view color, uint8_t alpha = 255)
+{
+    auto value = Color(color);
+    value.A = alpha;
+    return Media::SolidColorBrush(value);
+}
 
 Border Card(UIElement const& child)
 {
     Border border;
-    border.CornerRadius({14, 14, 14, 14});
+    border.CornerRadius({16, 16, 16, 16});
     border.BorderThickness({1, 1, 1, 1});
-    border.BorderBrush(Brush(L"#463541"));
-    border.Background(Brush(L"#252029"));
-    border.Padding({18, 15, 18, 15});
+    border.BorderBrush(Brush(L"#443546", 214));
+    border.Background(Brush(L"#24202B", 220));
+    border.Padding({20, 17, 20, 17});
     border.Child(child);
     return border;
 }
@@ -149,29 +158,107 @@ ScrollViewer Scroll(UIElement const& child)
     return scroll;
 }
 
+Image Flame(double size, bool animate)
+{
+    Image logo;
+    logo.Width(size);
+    logo.Height(size);
+    auto const path = mica::Executable().parent_path() / (animate ? L"logo-animated.gif" : L"logo-flame.png");
+    if (std::filesystem::is_regular_file(path)) {
+        Media::Imaging::BitmapImage bitmap;
+        bitmap.AutoPlay(animate);
+        bitmap.UriSource(Windows::Foundation::Uri(std::wstring(L"file:///") + path.generic_wstring()));
+        logo.Source(bitmap);
+    }
+    return logo;
+}
+
+void Accent(Button const& button)
+{
+    button.Background(Brush(L"#FF985A"));
+    button.Foreground(Brush(L"#26150F"));
+    button.FontWeight({650});
+}
+
+StackPanel PageHeading(hstring const& title, hstring const& subtitle)
+{
+    StackPanel content;
+    content.Spacing(5);
+    auto heading = Text(title, 35);
+    heading.FontWeight({650});
+    heading.Foreground(Brush(L"#FFF0E8"));
+    content.Children().Append(heading);
+    auto note = Text(subtitle, 14);
+    note.Foreground(Brush(L"#C4B6C7"));
+    content.Children().Append(note);
+    return content;
+}
+
+std::optional<std::filesystem::path> ThemeFile(HWND owner, bool save, std::wstring name = {})
+{
+    auto dialog = winrt::create_instance<IFileDialog>(save ? CLSID_FileSaveDialog : CLSID_FileOpenDialog);
+    FILEOPENDIALOGOPTIONS options{};
+    check_hresult(dialog->GetOptions(&options));
+    check_hresult(dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | (save ? FOS_OVERWRITEPROMPT : FOS_FILEMUSTEXIST)));
+    COMDLG_FILTERSPEC const type{L"Mica theme (*.json)", L"*.json"};
+    check_hresult(dialog->SetFileTypes(1, &type));
+    check_hresult(dialog->SetDefaultExtension(L"json"));
+    if (save) {
+        for (auto& ch : name) if (std::wstring_view(L"\\/:*?\"<>|").find(ch) != std::wstring_view::npos) ch = L'_';
+        check_hresult(dialog->SetFileName((name + L".json").c_str()));
+    }
+    auto const shown = dialog->Show(owner);
+    if (shown == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return std::nullopt;
+    check_hresult(shown);
+    winrt::com_ptr<IShellItem> item;
+    check_hresult(dialog->GetResult(item.put()));
+    PWSTR path{};
+    check_hresult(item->GetDisplayName(SIGDN_FILESYSPATH, &path));
+    std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> owned(path, CoTaskMemFree);
+    return std::filesystem::path(owned.get());
+}
+
 struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
     Window window;
     RadioButtons materials;
     ComboBox hdr;
     ComboBox preset;
     InfoBar status;
-    TextBlock sessionText;
     TextBlock updateText;
     Button checkButton;
     Button installButton;
     ProgressRing updateProgress;
     ToggleSwitch startup;
     ToggleSwitch redirect;
-    ToggleSwitch directLaunch;
     ToggleSwitch keepBackdrop;
-    ComboBox channel;
-    TextBlock channelStatus;
+    Grid root;
+    Grid pages;
+    std::array<UIElement, 3> pageViews{nullptr, nullptr, nullptr};
+    std::array<Button, 3> navigation{nullptr, nullptr, nullptr};
+    StackPanel clientRows;
+    TextBlock clientCount;
+    TextBlock clientHint;
+    Border completion;
+    Grid completionStage;
+    Image completionFlame;
+    TextBlock completionTitle;
+    TextBlock completionDetail;
+    ProgressRing setupProgress;
+    ComboBox themePicker;
+    TextBlock themeHint;
+    StackPanel themeActions;
+    StackPanel palettePreview;
+    std::vector<mica::DiscordClient> clients;
+    std::vector<mica::Theme> themes;
+    int themeSelection{-1};
     Microsoft::UI::Dispatching::DispatcherQueueTimer sessionTimer{nullptr};
     Microsoft::UI::Dispatching::DispatcherQueueTimer liveTimer{nullptr};
     std::optional<mica::Update> update;
     bool animate = Windows::UI::ViewManagement::UISettings().AnimationsEnabled();
     bool closed{};
     bool updatingShortcuts{};
+    bool refreshingThemes{};
+    bool configuring{};
 
     struct SurfaceRow {
         ColorPicker picker;
@@ -200,79 +287,284 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(icon));
         SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(icon));
         auto const dpi = GetDpiForWindow(hwnd);
-        SetWindowPos(hwnd, nullptr, 0, 0, MulDiv(820, dpi, 96), MulDiv(900, dpi, 96),
+        SetWindowPos(hwnd, nullptr, 0, 0, MulDiv(1120, dpi, 96), MulDiv(840, dpi, 96),
                      SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
 
-        Grid root;
-        root.RequestedTheme(ElementTheme::Dark);
-        root.Background(Brush(L"#18151C"));
-        RowDefinition heroRow;
-        heroRow.Height({1, GridUnitType::Auto});
-        root.RowDefinitions().Append(heroRow);
-        RowDefinition contentRow;
-        contentRow.Height({1, GridUnitType::Star});
-        root.RowDefinitions().Append(contentRow);
-        RowDefinition actionsRow;
-        actionsRow.Height({1, GridUnitType::Auto});
-        root.RowDefinitions().Append(actionsRow);
+        Grid frame;
+        frame.RequestedTheme(ElementTheme::Dark);
+        Media::LinearGradientBrush background;
+        background.StartPoint({0, 0});
+        background.EndPoint({1, 1});
+        Media::GradientStop warm;
+        warm.Color(Color(L"#211924"));
+        Media::GradientStop deep;
+        deep.Color(Color(L"#100F18"));
+        deep.Offset(1);
+        background.GradientStops().Append(warm);
+        background.GradientStops().Append(deep);
+        frame.Background(background);
+        Grid particles;
+        particles.IsHitTestVisible(false);
+        frame.Children().Append(particles);
 
-        auto heading = Horizontal(17);
-        Image logo;
-        logo.Width(72);
-        logo.Height(72);
-        logo.VerticalAlignment(VerticalAlignment::Center);
-        auto logoPath = mica::Executable().parent_path() / (animate ? L"logo-animated.gif" : L"logo-flame.png");
-        if (std::filesystem::is_regular_file(logoPath)) {
-            auto uri = std::wstring(L"file:///") + logoPath.generic_wstring();
-            Media::Imaging::BitmapImage bitmap;
-            bitmap.AutoPlay(animate);
-            bitmap.UriSource(Windows::Foundation::Uri(uri));
-            logo.Source(bitmap);
-            heading.Children().Append(logo);
+        ColumnDefinition railColumn;
+        railColumn.Width({207, GridUnitType::Pixel});
+        frame.ColumnDefinitions().Append(railColumn);
+        frame.ColumnDefinitions().Append(ColumnDefinition());
+        auto rail = BuildRail();
+        Grid::SetColumnSpan(particles, 2);
+        frame.Children().Append(rail);
+
+        RowDefinition main;
+        main.Height({1, GridUnitType::Star});
+        RowDefinition feedback;
+        feedback.Height({1, GridUnitType::Auto});
+        root.RowDefinitions().Append(main);
+        root.RowDefinitions().Append(feedback);
+        Grid::SetColumn(root, 1);
+        frame.Children().Append(root);
+        root.Children().Append(pages);
+        status.IsClosable(true);
+        status.Margin({26, 0, 26, 14});
+        Grid::SetRow(status, 1);
+        root.Children().Append(status);
+
+        pageViews = {BuildDashboard(), BuildThemes(), BuildSettings()};
+        for (auto const& page : pageViews) pages.Children().Append(page);
+        window.Content(frame);
+        mica::motion::Embers(particles, animate);
+        LoadDefaults();
+        Run([this] {
+            Load();
+            themes = mica::LoadThemes(ThemesPath());
+            for (size_t i = 0; i < themes.size(); ++i) {
+                if (themes[i].profile == CurrentProfile()) { themeSelection = static_cast<int>(i); break; }
+            }
+        });
+        RefreshThemePicker();
+        RefreshPalette();
+        liveTimer = window.DispatcherQueue().CreateTimer();
+        liveTimer.Interval(40ms);
+        liveTimer.IsRepeating(false);
+        liveTimer.Tick([this](auto const&, auto const&) {
+            mica::SendLiveProfile(CurrentProfile());
+            RefreshPalette();
+        });
+        materials.SelectionChanged([this](auto const&, auto const&) { QueueLive(); });
+        hdr.SelectionChanged([this](auto const&, auto const&) { QueueLive(); });
+        keepBackdrop.Toggled([this](auto const&, auto const&) { QueueLive(); });
+        preset.SelectionChanged([this](auto const&, auto const&) {
+            auto const selected = preset.SelectedIndex();
+            if (selected < 1) return;
+            for (size_t i = 0; i < rows.size(); ++i) {
+                auto const style = Presets[selected - 1].styles[i];
+                SetStyle(i, style.color, style.opacity);
+            }
+            QueueLive();
+        });
+        sessionTimer = window.DispatcherQueue().CreateTimer();
+        sessionTimer.Interval(1050ms);
+        sessionTimer.Tick([this](auto const&, auto const&) { RefreshClients(); });
+        sessionTimer.Start();
+        RefreshClients(true);
+        ShowPage(0);
+        window.Closed([this](auto const&, auto const&) {
+            closed = true;
+            sessionTimer.Stop();
+            liveTimer.Stop();
+        });
+    }
+
+    Border BuildRail()
+    {
+        Grid layout;
+        RowDefinition body;
+        body.Height({1, GridUnitType::Star});
+        RowDefinition footer;
+        footer.Height({1, GridUnitType::Auto});
+        layout.RowDefinitions().Append(body);
+        layout.RowDefinitions().Append(footer);
+        StackPanel links;
+        links.Spacing(8);
+        auto brand = Horizontal(8);
+        brand.Margin({1, 4, 0, 19});
+        brand.Children().Append(Flame(43, animate));
+        StackPanel wordmark;
+        wordmark.VerticalAlignment(VerticalAlignment::Center);
+        auto name = Text(L"Mica", 25);
+        name.FontWeight({700});
+        name.Foreground(Brush(L"#FFC49D"));
+        wordmark.Children().Append(name);
+        auto subtitle = Text(L"Discord Phoenix", 13);
+        subtitle.Foreground(Brush(L"#D2B9C9"));
+        wordmark.Children().Append(subtitle);
+        brand.Children().Append(wordmark);
+        links.Children().Append(brand);
+        constexpr std::array labels{L"Installations", L"Themes", L"Settings"};
+        constexpr std::array icons{L"\uE7F4", L"\uE790", L"\uE713"};
+        for (int i = 0; i < static_cast<int>(labels.size()); ++i) {
+            auto row = Horizontal(11);
+            FontIcon icon;
+            icon.Glyph(icons.at(i));
+            icon.FontSize(16);
+            row.Children().Append(icon);
+            auto label = Text(labels.at(i), 15);
+            label.FontWeight({600});
+            row.Children().Append(label);
+            auto button = Action(labels.at(i), [this, i] { ShowPage(i); });
+            button.Content(row);
+            Automation::AutomationProperties::SetName(button, labels.at(i));
+            button.Padding({12, 12, 12, 12});
+            button.HorizontalAlignment(HorizontalAlignment::Stretch);
+            button.HorizontalContentAlignment(HorizontalAlignment::Left);
+            navigation.at(i) = button;
+            links.Children().Append(button);
         }
-        StackPanel title;
-        title.Spacing(3);
-        auto name = Text(Title, 32);
-        name.Foreground(Brush(L"#FFD0A8"));
-        name.FontWeight({650});
-        title.Children().Append(name);
-        auto version = Text(hstring(std::wstring(L"Windows 11 x64  ·  v") + mica::Version), 13);
-        version.Foreground(Brush(L"#F6B584"));
-        title.Children().Append(version);
-        sessionText = Text(L"Loading profile…", 13);
-        sessionText.Foreground(Brush(L"#F1E3EC"));
-        sessionText.MaxWidth(540);
-        title.Children().Append(sessionText);
-        heading.Children().Append(title);
-        auto hero = Card(heading);
-        hero.Margin({22, 18, 22, 6});
+        layout.Children().Append(links);
+        auto version = Text(std::wstring(L"Version ") + mica::Version, 12);
+        version.Foreground(Brush(L"#AE99AE"));
+        version.Margin({10, 0, 0, 10});
+        Grid::SetRow(version, 1);
+        layout.Children().Append(version);
+        Border panel;
+        panel.BorderBrush(Brush(L"#3D303E"));
+        panel.BorderThickness({0, 0, 1, 0});
+        panel.Background(Brush(L"#1D1822", 232));
+        panel.Padding({17, 18, 17, 14});
+        panel.Child(layout);
+        return panel;
+    }
+
+    void ShowPage(int selected)
+    {
+        for (int i = 0; i < static_cast<int>(pageViews.size()); ++i) {
+            pageViews.at(i).Visibility(i == selected ? Visibility::Visible : Visibility::Collapsed);
+            navigation.at(i).Background(Brush(i == selected ? L"#492D32" : L"#241C28", i == selected ? 255 : 0));
+            navigation.at(i).Foreground(Brush(i == selected ? L"#FFD0AC" : L"#DCDFE7"));
+        }
+        Reveal(pageViews.at(selected), animate);
+    }
+
+    StackPanel Page(hstring const& title, hstring const& subtitle)
+    {
+        StackPanel page;
+        page.Padding({27, 21, 28, 22});
+        page.Spacing(16);
+        page.Children().Append(PageHeading(title, subtitle));
+        return page;
+    }
+
+    UIElement BuildDashboard()
+    {
+        auto page = Page(L"Discord installations", L"Choose a detected client to install, restart or remove the effects.");
+        Grid overview;
+        overview.ColumnDefinitions().Append(ColumnDefinition());
+        ColumnDefinition image;
+        image.Width({115, GridUnitType::Pixel});
+        overview.ColumnDefinitions().Append(image);
+        StackPanel info;
+        info.VerticalAlignment(VerticalAlignment::Center);
+        info.Spacing(8);
+        clientCount.FontSize(22);
+        clientCount.FontWeight({650});
+        clientCount.Foreground(Brush(L"#FFD2B4"));
+        info.Children().Append(clientCount);
+        clientHint.FontSize(14);
+        clientHint.TextWrapping(TextWrapping::Wrap);
+        clientHint.Foreground(Brush(L"#E0C8D2"));
+        info.Children().Append(clientHint);
+        auto setup = Horizontal(9);
+        setupProgress.Width(20);
+        setupProgress.Height(20);
+        setupProgress.Visibility(Visibility::Collapsed);
+        setup.Children().Append(setupProgress);
+        setup.Children().Append(Action(L"Scan again", [this] { RefreshClients(true); }));
+        info.Children().Append(setup);
+        overview.Children().Append(info);
+        auto logo = Flame(91, animate);
+        Grid::SetColumn(logo, 1);
+        overview.Children().Append(logo);
+        auto hero = Card(overview);
         Media::LinearGradientBrush glow;
         glow.StartPoint({0, 0});
-        glow.EndPoint({1, 1});
-        Media::GradientStop warm;
-        warm.Color(Color(L"#532D2A"));
-        Media::GradientStop cool;
-        cool.Color(Color(L"#292233"));
-        cool.Offset(1);
-        glow.GradientStops().Append(warm);
-        glow.GradientStops().Append(cool);
+        glow.EndPoint({1, .9f});
+        Media::GradientStop amber;
+        amber.Color(Color(L"#49292A"));
+        Media::GradientStop violet;
+        violet.Color(Color(L"#282039"));
+        violet.Offset(1);
+        glow.GradientStops().Append(amber);
+        glow.GradientStops().Append(violet);
         hero.Background(glow);
-        root.Children().Append(hero);
+        page.Children().Append(hero);
 
-        Pivot tabs;
-        tabs.Margin({22, 0, 22, 0});
-        Grid::SetRow(tabs, 1);
-        root.Children().Append(tabs);
-        StackPanel appearancePage;
-        appearancePage.Spacing(12);
-        appearancePage.Padding({0, 4, 10, 10});
-        auto appearance = Horizontal(25);
+        StackPanel result;
+        result.Spacing(4);
+        completionStage.Height(104);
+        completionFlame = Flame(76, false);
+        completionStage.Children().Append(completionFlame);
+        result.Children().Append(completionStage);
+        completionTitle.FontSize(25);
+        completionTitle.FontWeight({700});
+        completionTitle.HorizontalAlignment(HorizontalAlignment::Center);
+        completionTitle.Foreground(Brush(L"#FFC28B"));
+        result.Children().Append(completionTitle);
+        completionDetail.TextWrapping(TextWrapping::Wrap);
+        completionDetail.TextAlignment(TextAlignment::Center);
+        completionDetail.HorizontalAlignment(HorizontalAlignment::Center);
+        result.Children().Append(completionDetail);
+        auto dismiss = Action(L"Done", [this] { completion.Visibility(Visibility::Collapsed); });
+        dismiss.HorizontalAlignment(HorizontalAlignment::Center);
+        dismiss.Margin({0, 7, 0, 0});
+        result.Children().Append(dismiss);
+        completion = Card(result);
+        completion.Background(Brush(L"#3C252E", 242));
+        completion.Visibility(Visibility::Collapsed);
+        page.Children().Append(completion);
+
+        clientRows.Spacing(11);
+        page.Children().Append(clientRows);
+        return Scroll(page);
+    }
+
+    UIElement BuildThemes()
+    {
+        auto page = Page(L"Themes", L"Build a palette, keep it in your library, or share it as a JSON theme.");
+        StackPanel library;
+        library.Spacing(8);
+        auto toolbar = Horizontal(8);
+        themePicker.MinWidth(235);
+        Automation::AutomationProperties::SetName(themePicker, L"Saved themes");
+        themePicker.SelectionChanged([this](auto const&, auto const&) {
+            if (!refreshingThemes) SelectTheme(themePicker.SelectedIndex() - 1);
+        });
+        toolbar.Children().Append(themePicker);
+        auto add = Action(L"New theme", [this] { NameTheme(false); });
+        Accent(add);
+        toolbar.Children().Append(add);
+        toolbar.Children().Append(Action(L"Import", [this] { Import(); }));
+        library.Children().Append(toolbar);
+        themeActions = Horizontal(8);
+        themeActions.Children().Append(Action(L"Save changes", [this] { SaveTheme(); }));
+        themeActions.Children().Append(Action(L"Rename", [this] { NameTheme(true); }));
+        themeActions.Children().Append(Action(L"Export", [this] { Export(); }));
+        themeActions.Children().Append(Action(L"Delete", [this] { DeleteTheme(); }));
+        library.Children().Append(themeActions);
+        themeHint.FontSize(13);
+        themeHint.TextWrapping(TextWrapping::Wrap);
+        themeHint.Foreground(Brush(L"#C9B6C7"));
+        library.Children().Append(themeHint);
+        page.Children().Append(Card(library));
+
+        StackPanel look;
+        look.Spacing(11);
+        auto appearance = Horizontal(18);
         materials.Header(box_value(L"Backdrop"));
         materials.MaxColumns(2);
         for (auto label : MaterialLabels) materials.Items().Append(box_value(label));
         appearance.Children().Append(materials);
         StackPanel options;
-        options.Spacing(8);
+        options.Spacing(7);
         hdr.Header(box_value(L"HDR text protection"));
         hdr.Items().Append(box_value(L"Automatic · Solid on HDR"));
         hdr.Items().Append(box_value(L"Always use solid rendering"));
@@ -286,177 +578,380 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         keepBackdrop.Header(box_value(L"Keep backdrop visible in the background"));
         options.Children().Append(keepBackdrop);
         appearance.Children().Append(options);
-        auto appearanceCard = Card(appearance);
-        appearancePage.Children().Append(appearanceCard);
+        look.Children().Append(appearance);
+        palettePreview = Horizontal(5);
+        look.Children().Append(palettePreview);
+        auto apply = Action(L"Use this look in Discord", [this] {
+            Run([this] { Save(); }, L"Theme applied to your Discord profile.");
+        });
+        Accent(apply);
+        look.Children().Append(apply);
+        page.Children().Append(Card(look));
 
         StackPanel palette;
         palette.Spacing(4);
-        auto paletteTitle = Text(L"Surface colors and opacity", 18);
-        paletteTitle.FontWeight({600});
+        auto paletteTitle = Text(L"Surface colors and opacity", 21);
+        paletteTitle.FontWeight({650});
         palette.Children().Append(paletteTitle);
-        auto liveHint = Text(L"Edits preview live in Discord. Save the profile to keep them for the next launch.", 13);
-        liveHint.Foreground(Brush(L"#D2BDC9"));
-        liveHint.Margin({0, 0, 0, 5});
-        palette.Children().Append(liveHint);
+        auto hint = Text(L"Edits preview in open Discord clients. Use this look to keep them for the next launch.", 13);
+        hint.Foreground(Brush(L"#C9B6C7"));
+        hint.Margin({0, 0, 0, 6});
+        palette.Children().Append(hint);
         for (size_t i = 0; i < rows.size(); ++i) palette.Children().Append(BuildRow(i));
-        auto paletteCard = Card(palette);
-        appearancePage.Children().Append(paletteCard);
-        PivotItem appearanceTab;
-        appearanceTab.Header(box_value(L"Appearance"));
-        appearanceTab.Content(Scroll(appearancePage));
-        tabs.Items().Append(appearanceTab);
+        auto reset = Action(L"Reset palette", [this] { LoadDefaultPalette(); });
+        reset.Margin({0, 9, 0, 0});
+        palette.Children().Append(reset);
+        page.Children().Append(Card(palette));
+        return Scroll(page);
+    }
 
-        StackPanel footer;
-        footer.Spacing(9);
-        footer.Padding({22, 10, 22, 16});
-        footer.Background(Brush(L"#211A23"));
-        auto buttons = Horizontal(8);
-        auto launch = Action(L"Save and open Discord", [this] {
-            Run([this] { Save(); mica::Launch(); }, L"Profile saved. Opening Discord Phoenix…");
-        });
-        launch.Background(Brush(L"#FFAE72"));
-        launch.Foreground(Brush(L"#21140C"));
-        buttons.Children().Append(launch);
-        buttons.Children().Append(Action(L"Save profile", [this] {
-            Run([this] { Save(); }, L"Profile saved.");
-        }));
-        buttons.Children().Append(Action(L"Reset palette", [this, paletteCard] {
-            LoadDefaultPalette();
-            Reveal(paletteCard, animate);
-        }));
-        status.IsClosable(true);
-        footer.Children().Append(status);
-        footer.Children().Append(buttons);
-        Grid::SetRow(footer, 2);
-        root.Children().Append(footer);
+    UIElement BuildSettings()
+    {
+        auto page = Page(L"Settings", L"Manage Windows shortcuts, diagnostics and app updates.");
+        StackPanel updates;
+        updates.Spacing(9);
+        updates.Children().Append(Text(L"App updates", 21));
+        updateText.Text(L"Checking for updates…");
+        updateText.TextWrapping(TextWrapping::Wrap);
+        updates.Children().Append(updateText);
+        auto actions = Horizontal(9);
+        checkButton = Action(L"Check for updates", [this] { CheckUpdates(true); });
+        installButton = Action(L"Download and install", [this] { InstallUpdate(); });
+        installButton.Visibility(Visibility::Collapsed);
+        updateProgress.Width(22);
+        updateProgress.Height(22);
+        updateProgress.Visibility(Visibility::Collapsed);
+        actions.Children().Append(checkButton);
+        actions.Children().Append(installButton);
+        actions.Children().Append(updateProgress);
+        updates.Children().Append(actions);
+        page.Children().Append(Card(updates));
 
-        StackPanel managePage;
-        managePage.Spacing(12);
-        managePage.Padding({0, 4, 10, 12});
         StackPanel shortcuts;
         shortcuts.Spacing(8);
-        shortcuts.Children().Append(Text(L"Discord installation", 19));
-        channel.Header(box_value(L"Channel"));
-        channel.MinWidth(210);
-        for (auto choice : mica::DiscordChannels) channel.Items().Append(box_value(hstring(mica::ChannelLabel(choice))));
-        channel.SelectedIndex(static_cast<int>(mica::SelectedChannel()));
-        channelStatus = Text(hstring(mica::ChannelAvailability(mica::SelectedChannel())), 13);
-        channelStatus.Foreground(Brush(L"#D2BDC9"));
-        shortcuts.Children().Append(channel);
-        shortcuts.Children().Append(channelStatus);
-        channel.SelectionChanged([this](auto const&, auto const&) {
-            auto const selected = channel.SelectedIndex();
-            if (selected < 0 || updatingShortcuts) return;
-            auto const previous = mica::SelectedChannel();
-            if (!Run([&] {
-                auto const choice = mica::DiscordChannels.at(selected);
-                mica::SelectChannel(choice);
-                channelStatus.Text(mica::ChannelAvailability(choice));
-            }, L"Channel saved for the next Discord launch.")) {
-                updatingShortcuts = true;
-                channel.SelectedIndex(static_cast<int>(previous));
-                updatingShortcuts = false;
-            }
-        });
+        shortcuts.Children().Append(Text(L"Windows launch options", 21));
         shortcuts.Children().Append(Action(L"Create desktop and Start menu shortcuts", [this] {
-            Run([] { mica::CreateShortcuts(); }, L"Mica shortcuts created. They load your profile each time.");
+            Run(mica::CreateShortcuts, L"Mica shortcuts created.");
         }));
-        startup.Header(box_value(L"Open themed Discord when I sign in to Windows"));
+        startup.Header(box_value(L"Open themed Discord when signing in"));
         redirect.Header(box_value(L"Use the Discord shortcut in my Start menu"));
-        directLaunch.Header(box_value(L"Apply effects when Discord opens normally"));
-        startup.IsOn(mica::StartAtSignIn());
-        redirect.IsOn(mica::UsesDiscordShortcut());
-        directLaunch.IsOn(mica::DirectLaunchEnabled());
+        Run([this] {
+            startup.IsOn(mica::StartAtSignIn());
+            redirect.IsOn(mica::UsesDiscordShortcut());
+        });
         startup.Toggled([this](auto const&, auto const&) {
             Toggle(startup, mica::SetStartAtSignIn, L"Windows sign-in setting updated.");
         });
         redirect.Toggled([this](auto const&, auto const&) {
             Toggle(redirect, mica::RedirectDiscordShortcut, L"Discord Start menu shortcut updated.");
         });
-        directLaunch.Toggled([this](auto const&, auto const&) {
-            Toggle(directLaunch, mica::SetDirectLaunch, L"Normal Discord launch setting updated.");
-        });
-        shortcuts.Children().Append(directLaunch);
         shortcuts.Children().Append(startup);
         shortcuts.Children().Append(redirect);
-        shortcuts.Children().Append(Text(L"Automatic detection monitors the selected channel at sign-in. Use a Mica shortcut for a full backdrop if Discord has already created its window.", 13));
-        auto launchCard = Card(shortcuts);
-        managePage.Children().Append(launchCard);
-
-        StackPanel updates;
-        updates.Spacing(8);
-        updates.Children().Append(Text(L"App updates", 19));
-        updateText = Text(L"Checking for updates…", 14);
-        updates.Children().Append(updateText);
-        auto updateActions = Horizontal(10);
-        checkButton = Action(L"Check for updates", [this] { CheckUpdates(true); });
-        installButton = Action(L"Download and install", [this] { InstallUpdate(); });
-        installButton.Visibility(Visibility::Collapsed);
-        updateProgress.Width(20);
-        updateProgress.Height(20);
-        updateProgress.Visibility(Visibility::Collapsed);
-        updateActions.Children().Append(checkButton);
-        updateActions.Children().Append(installButton);
-        updateActions.Children().Append(updateProgress);
-        updates.Children().Append(updateActions);
-        auto updateCard = Card(updates);
-        managePage.Children().Append(updateCard);
+        page.Children().Append(Card(shortcuts));
 
         StackPanel diagnostics;
         diagnostics.Spacing(8);
-        diagnostics.Children().Append(Text(L"Diagnostics", 19));
-        diagnostics.Children().Append(Action(L"Open profile and launch log folder", [this] {
-            Run(mica::OpenDataFolder);
-        }));
-        managePage.Children().Append(Card(diagnostics));
-        PivotItem manageTab;
-        manageTab.Header(box_value(L"Launch & updates"));
-        manageTab.Content(Scroll(managePage));
-        tabs.Items().Append(manageTab);
-        tabs.SelectionChanged([this, appearanceCard, paletteCard, launchCard, updateCard](auto const& sender, auto const&) {
-            if (sender.template as<Pivot>().SelectedIndex() == 0) {
-                Reveal(appearanceCard, animate);
-                Reveal(paletteCard, animate, 45ms);
-            } else {
-                Reveal(launchCard, animate);
-                Reveal(updateCard, animate, 45ms);
+        diagnostics.Children().Append(Text(L"Diagnostics", 21));
+        diagnostics.Children().Append(Action(L"Open theme files and launch logs", [this] { Run(mica::OpenDataFolder); }));
+        page.Children().Append(Card(diagnostics));
+        return Scroll(page);
+    }
+
+    void RefreshClients(bool force = false)
+    {
+        try {
+            auto detected = mica::ScanClients();
+            if (!force && clients == detected) return;
+            clients = std::move(detected);
+            clientCount.Text(clients.empty() ? L"No Discord installations found" :
+                std::to_wstring(clients.size()) + (clients.size() == 1 ? L" Discord client found" : L" Discord clients found"));
+            if (!configuring) {
+                clientHint.Text(clients.empty() ? L"Install Discord, then scan again." :
+                    L"Effects are applied when the selected client opens through its official launcher.");
             }
-        });
-        hero.Loaded([this, appearanceCard, paletteCard](auto const& sender, auto const&) {
-            Reveal(sender.template as<UIElement>(), animate);
-            Reveal(appearanceCard, animate, 45ms);
-            Reveal(paletteCard, animate, 80ms);
-        });
-        window.Content(root);
-        LoadDefaults();
-        Run([this] { Load(); });
-        liveTimer = window.DispatcherQueue().CreateTimer();
-        liveTimer.Interval(40ms);
-        liveTimer.IsRepeating(false);
-        liveTimer.Tick([this](auto const&, auto const&) { mica::SendLiveProfile(CurrentProfile()); });
-        materials.SelectionChanged([this](auto const&, auto const&) { QueueLive(); });
-        hdr.SelectionChanged([this](auto const&, auto const&) { QueueLive(); });
-        keepBackdrop.Toggled([this](auto const&, auto const&) { QueueLive(); });
-        preset.SelectionChanged([this, paletteCard](auto const&, auto const&) {
-            auto const selected = preset.SelectedIndex();
-            if (selected < 1) return;
-            for (size_t i = 0; i < rows.size(); ++i) {
-                auto const style = Presets[selected - 1].styles[i];
-                SetStyle(i, style.color, style.opacity);
+            clientRows.Children().Clear();
+            for (auto const& client : clients) clientRows.Children().Append(ClientCard(client));
+            std::wstring missing;
+            for (auto channel : mica::DiscordChannels) {
+                if (std::ranges::any_of(clients, [channel](auto const& entry) { return entry.channel == channel; })) continue;
+                if (!missing.empty()) missing += L", ";
+                missing += mica::ChannelLabel(channel);
             }
-            Reveal(paletteCard, animate);
+            if (!missing.empty() && !clients.empty()) {
+                auto note = Text(L"Not installed · " + missing, 13);
+                note.Foreground(Brush(L"#BCAABF"));
+                note.Margin({5, 3, 0, 3});
+                clientRows.Children().Append(note);
+            }
+        } catch (hresult_error const& error) {
+            clientHint.Text(error.message());
+        } catch (std::exception const& error) {
+            clientHint.Text(to_hstring(error.what()));
+        }
+    }
+
+    Border ClientCard(mica::DiscordClient const& client)
+    {
+        using mica::ClientState;
+        auto const index = static_cast<size_t>(client.state);
+        constexpr std::array names{L"", L" · No effects", L" · Applying effects", L" · Mica active", L" · Window effects only"};
+        constexpr std::array colors{L"#B39BB8", L"#F4BD81", L"#FFA664", L"#84E2BC", L"#F7D49A"};
+        StackPanel body;
+        body.Spacing(10);
+        Grid titleRow;
+        titleRow.ColumnDefinitions().Append(ColumnDefinition());
+        ColumnDefinition stateColumn;
+        stateColumn.Width({1, GridUnitType::Auto});
+        titleRow.ColumnDefinitions().Append(stateColumn);
+        auto title = Text(hstring(mica::ChannelLabel(client.channel)) + L"   " + client.build, 19);
+        title.FontWeight({630});
+        titleRow.Children().Append(title);
+        auto badge = Horizontal(7);
+        Shapes::Ellipse light;
+        light.Width(8);
+        light.Height(8);
+        light.Fill(Brush(colors.at(index)));
+        light.VerticalAlignment(VerticalAlignment::Center);
+        badge.Children().Append(light);
+        auto state = Text(std::wstring(client.state == ClientState::Closed ? L"Closed" : client.visible ? L"Open" : L"Running in background")
+                          + names.at(index), 13);
+        state.Foreground(Brush(colors.at(index)));
+        badge.Children().Append(state);
+        Grid::SetColumn(badge, 1);
+        titleRow.Children().Append(badge);
+        body.Children().Append(titleRow);
+
+        auto location = Text(client.launcher.native(), 13);
+        location.FontFamily(Media::FontFamily(L"Cascadia Mono"));
+        location.Foreground(Brush(L"#CAB9CB"));
+        body.Children().Append(location);
+        auto actions = Horizontal(8);
+        auto const channel = client.channel;
+        auto launch = Action(L"Open Discord", [this, channel] { Run([channel] { mica::OpenDiscord(channel); }); });
+        auto install = Action(client.configured ? L"Restart with effects" : L"Install effects", [this, channel] { ChangeClient(channel, true); });
+        Accent(install);
+        install.IsEnabled(!configuring);
+        launch.IsEnabled(!configuring);
+        actions.Children().Append(install);
+        actions.Children().Append(launch);
+        if (client.configured) {
+            auto remove = Action(L"Remove effects", [this, channel] { ChangeClient(channel, false); });
+            remove.IsEnabled(!configuring);
+            actions.Children().Append(remove);
+            auto registered = Text(L"Effects installed", 12);
+            registered.Foreground(Brush(L"#C4ADE2"));
+            registered.VerticalAlignment(VerticalAlignment::Center);
+            registered.Margin({5, 0, 0, 0});
+            actions.Children().Append(registered);
+        }
+        body.Children().Append(actions);
+        return Card(body);
+    }
+
+    fire_and_forget ChangeClient(mica::DiscordChannel channel, bool enable)
+    {
+        auto lifetime = shared_from_this();
+        if (configuring || (enable && !Run([this] { Save(); }))) co_return;
+        configuring = true;
+        setupProgress.Visibility(Visibility::Visible);
+        setupProgress.IsActive(true);
+        completion.Visibility(Visibility::Collapsed);
+        clientHint.Text(enable ? L"Closing Discord and launching it with your theme…" : L"Removing effects and closing the themed session…");
+        RefreshClients(true);
+        apartment_context ui;
+        hstring failure;
+        co_await resume_background();
+        auto const apartment = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        try {
+            if (apartment != RPC_E_CHANGED_MODE) check_hresult(apartment);
+            mica::ConfigureDiscord(channel, enable);
+        } catch (hresult_error const& error) { failure = error.message(); }
+        catch (std::exception const& error) { failure = to_hstring(error.what()); }
+        if (SUCCEEDED(apartment)) CoUninitialize();
+        co_await ui;
+        if (closed) co_return;
+        configuring = false;
+        setupProgress.IsActive(false);
+        setupProgress.Visibility(Visibility::Collapsed);
+        RefreshClients(true);
+        if (!failure.empty()) {
+            SetStatus(failure, InfoBarSeverity::Error);
+        } else if (enable) {
+            auto const match = std::ranges::find(clients, channel, &mica::DiscordClient::channel);
+            auto const limited = match != clients.end() && match->state == mica::ClientState::WindowOnly;
+            completionTitle.Text(limited ? L"Windows effects installed" : L"Mica is live");
+            auto const channelName = hstring(mica::ChannelLabel(channel));
+            completionDetail.Text(limited ? channelName + L" restarted with Windows effects. This renderer does not support native surfaces."
+                                          : channelName + L" restarted through its official launcher.");
+            completion.Visibility(Visibility::Visible);
+            Reveal(completion, animate);
+            mica::motion::Celebrate(completionStage, completionFlame, animate);
+        } else {
+            SetStatus(L"Effects removed from " + hstring(mica::ChannelLabel(channel)) + L".", InfoBarSeverity::Success);
+        }
+    }
+
+    std::filesystem::path ThemesPath() { return mica::AppData() / L"themes.json"; }
+
+    void RefreshThemePicker()
+    {
+        refreshingThemes = true;
+        themePicker.Items().Clear();
+        themePicker.Items().Append(box_value(L"Current editor"));
+        for (auto const& theme : themes) themePicker.Items().Append(box_value(hstring(theme.name)));
+        themePicker.SelectedIndex(themeSelection + 1);
+        refreshingThemes = false;
+        for (auto const& child : themeActions.Children()) child.as<Button>().IsEnabled(themeSelection >= 0);
+        themeHint.Text(themeSelection < 0 ? L"Create a theme to save the current editor to your library." : L"Save changes to update this theme in your library.");
+    }
+
+    void RefreshPalette()
+    {
+        palettePreview.Children().Clear();
+        auto const profile = CurrentProfile();
+        for (size_t i = 0; i < profile.palette.size(); ++i) {
+            Border chip;
+            chip.Width(30);
+            chip.Height(13);
+            chip.CornerRadius({4, 4, 4, 4});
+            chip.Background(Brush(mica::FormatRgb(profile.palette[i].rgb)));
+            ToolTipService::SetToolTip(chip, box_value(SurfaceLabels[i]));
+            palettePreview.Children().Append(chip);
+        }
+    }
+
+    void StoreThemes(std::vector<mica::Theme> updated, int selected)
+    {
+        mica::SaveThemes(ThemesPath(), themes, updated);
+        themes = std::move(updated);
+        themeSelection = selected;
+        RefreshThemePicker();
+    }
+
+    ContentDialog Dialog(hstring const& title, hstring const& confirm)
+    {
+        ContentDialog dialog;
+        dialog.XamlRoot(root.XamlRoot());
+        dialog.Title(box_value(title));
+        dialog.PrimaryButtonText(confirm);
+        dialog.CloseButtonText(L"Cancel");
+        dialog.DefaultButton(ContentDialogButton::Primary);
+        return dialog;
+    }
+
+    fire_and_forget SelectTheme(int selected)
+    {
+        auto lifetime = shared_from_this();
+        if (selected == themeSelection || selected >= static_cast<int>(themes.size())) co_return;
+        try {
+            if (themeSelection >= 0 && CurrentProfile() != themes.at(themeSelection).profile) {
+                auto dialog = Dialog(L"Switch themes?", L"Discard edits");
+                dialog.Content(Text(L"The current theme has unsaved edits."));
+                auto const choice = co_await dialog.ShowAsync();
+                if (closed) co_return;
+                if (choice != ContentDialogResult::Primary) { RefreshThemePicker(); co_return; }
+            }
+            themeSelection = selected;
+            if (selected >= 0) SetEditor(themes.at(selected).profile);
+            else Load();
+            RefreshThemePicker();
             QueueLive();
-            SetStatus(L"Palette ready. Save it to use it on the next launch.", InfoBarSeverity::Informational);
+        } catch (hresult_error const& error) { SetStatus(error.message(), InfoBarSeverity::Error); }
+        catch (std::exception const& error) { SetStatus(to_hstring(error.what()), InfoBarSeverity::Error); }
+    }
+
+    fire_and_forget NameTheme(bool rename)
+    {
+        auto lifetime = shared_from_this();
+        auto const selected = themeSelection;
+        if (rename && selected < 0) co_return;
+        try {
+            auto dialog = Dialog(rename ? L"Rename theme" : L"Create a theme", rename ? L"Rename" : L"Create");
+            TextBox name;
+            name.Header(box_value(L"Theme name"));
+            name.MaxLength(64);
+            if (rename) name.Text(themes.at(selected).name);
+            else name.PlaceholderText(L"e.g. Amber Night");
+            dialog.Content(name);
+            auto const result = co_await dialog.ShowAsync();
+            if (closed || result != ContentDialogResult::Primary) co_return;
+            Run([&] {
+                auto value = mica::ThemeName(name.Text());
+                for (size_t i = 0; i < themes.size(); ++i) {
+                    if (rename && static_cast<int>(i) == selected) continue;
+                    if (mica::SameThemeName(themes[i].name, value)) throw hresult_error(E_INVALIDARG, L"A theme already uses that name.");
+                }
+                auto updated = themes;
+                if (rename) {
+                    updated.at(selected).name = std::move(value);
+                    StoreThemes(std::move(updated), selected);
+                } else {
+                    updated.push_back({std::move(value), CurrentProfile()});
+                    auto const index = static_cast<int>(updated.size()) - 1;
+                    StoreThemes(std::move(updated), index);
+                }
+            }, rename ? L"Theme renamed." : L"Theme created.");
+        } catch (hresult_error const& error) { SetStatus(error.message(), InfoBarSeverity::Error); }
+    }
+
+    void SaveTheme()
+    {
+        if (themeSelection < 0) return;
+        Run([this] {
+            auto updated = themes;
+            updated.at(themeSelection).profile = CurrentProfile();
+            StoreThemes(std::move(updated), themeSelection);
+        }, L"Changes saved to your theme library.");
+    }
+
+    fire_and_forget DeleteTheme()
+    {
+        auto lifetime = shared_from_this();
+        auto const selected = themeSelection;
+        if (selected < 0) co_return;
+        try {
+            auto dialog = Dialog(L"Delete theme?", L"Delete");
+            dialog.Content(Text(L"Remove “" + themes.at(selected).name + L"” from your library?"));
+            auto const result = co_await dialog.ShowAsync();
+            if (closed || result != ContentDialogResult::Primary) co_return;
+            Run([this, selected] {
+                auto updated = themes;
+                updated.erase(updated.begin() + selected);
+                StoreThemes(std::move(updated), -1);
+            }, L"Theme deleted.");
+        } catch (hresult_error const& error) { SetStatus(error.message(), InfoBarSeverity::Error); }
+    }
+
+    void Import()
+    {
+        Run([this] {
+            auto const path = ThemeFile(WindowHandle(), false);
+            if (!path) return;
+            auto theme = mica::ImportTheme(*path);
+            auto const base = theme.name;
+            for (int copy = 2; std::ranges::any_of(themes, [&](auto const& saved) { return mica::SameThemeName(saved.name, theme.name); }); ++copy) {
+                auto const suffix = L" (" + std::to_wstring(copy) + L")";
+                theme.name = base.substr(0, 64 - suffix.size()) + suffix;
+            }
+            auto updated = themes;
+            updated.push_back(theme);
+            auto const index = static_cast<int>(updated.size()) - 1;
+            StoreThemes(std::move(updated), index);
+            SetEditor(theme.profile);
+            QueueLive();
+            SetStatus(L"Theme imported into your library.", InfoBarSeverity::Success);
         });
-        sessionTimer = window.DispatcherQueue().CreateTimer();
-        sessionTimer.Interval(900ms);
-        sessionTimer.Tick([this](auto const&, auto const&) { RefreshSession(); });
-        sessionTimer.Start();
-        RefreshSession();
-        window.Closed([this](auto const&, auto const&) {
-            closed = true;
-            sessionTimer.Stop();
-            liveTimer.Stop();
+    }
+
+    void Export()
+    {
+        if (themeSelection < 0) return;
+        Run([this] {
+            auto const theme = mica::Theme{themes.at(themeSelection).name, CurrentProfile()};
+            auto const path = ThemeFile(WindowHandle(), true, theme.name);
+            if (!path) return;
+            mica::ExportTheme(*path, theme);
+            SetStatus(L"Theme exported.", InfoBarSeverity::Success);
         });
     }
 
@@ -545,7 +1040,12 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
 
     void Load()
     {
-        auto const profile = mica::LoadProfile(mica::AppData() / L"profile.json");
+        SetEditor(mica::LoadProfile(mica::AppData() / L"profile.json"));
+    }
+
+    void SetEditor(mica::Profile const& profile)
+    {
+        preset.SelectedIndex(0);
         for (size_t i = 0; i < Materials.size(); ++i) {
             if (profile.material == Materials[i]) materials.SelectedIndex(static_cast<int>(i));
         }
@@ -593,13 +1093,6 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         status.IsOpen(true);
     }
 
-    void RefreshSession()
-    {
-        try { sessionText.Text(mica::SessionStatus()); }
-        catch (hresult_error const&) { sessionText.Text(L"Open Diagnostics to review the last launch."); }
-        catch (std::exception const&) { sessionText.Text(L"Open Diagnostics to review the last launch."); }
-    }
-
     void SetUpdateBusy(bool busy)
     {
         checkButton.IsEnabled(!busy);
@@ -627,7 +1120,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         installButton.Visibility(update ? Visibility::Visible : Visibility::Collapsed);
         if (update) {
             updateText.Text(L"Version " + update->tag + L" is available.");
-            if (!interactive) SetStatus(L"An update is available under Launch & updates.", InfoBarSeverity::Informational);
+            if (!interactive) SetStatus(L"An update is available in Settings.", InfoBarSeverity::Informational);
         } else if (!failure.empty()) {
             updateText.Text(L"Update check failed. " + std::wstring(failure));
         } else {

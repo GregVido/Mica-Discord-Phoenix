@@ -13,7 +13,7 @@ inline constexpr std::array DiscordChannels{DiscordChannel::Stable, DiscordChann
                                              DiscordChannel::Ptb, DiscordChannel::Development};
 
 std::wstring_view ChannelLabel(DiscordChannel channel);
-enum class ClientState { Closed, Open, Applying, Active, WindowOnly };
+enum class ClientState { Closed, Open, Applying, Active, WindowOnly, Electron };
 struct DiscordClient {
     DiscordChannel channel;
     std::filesystem::path launcher;

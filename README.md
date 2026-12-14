@@ -57,6 +57,7 @@ The app checks GitHub Releases when it opens. To install a newer version, open *
 | --- | --- |
 | **HDR protection active** | Your palette is applied to opaque surfaces. Use an SDR display for the transparent backdrop. |
 | **Discord colors are visible but the backdrop is opaque** | Select **Restart with effects** for that client in **Installations**. |
+| **Open · Electron** | Discord started its classic client even though Phoenix is installed. Restart with effects to request Phoenix through the official launcher. Mica gives Phoenix time to finish starting before a configuration change closes it. |
 | **Window effects only** | The newest installed build has a different renderer layout. Check for a Mica update. |
 | **Effects are inactive** | Select **Open theme files and launch logs** in **Settings** to review the last launch. |
 

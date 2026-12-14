@@ -694,8 +694,8 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
     {
         using mica::ClientState;
         auto const index = static_cast<size_t>(client.state);
-        constexpr std::array names{L"", L" · No effects", L" · Applying effects", L" · Mica active", L" · Window effects only"};
-        constexpr std::array colors{L"#B39BB8", L"#F4BD81", L"#FFA664", L"#84E2BC", L"#F7D49A"};
+        constexpr std::array names{L"", L" · No effects", L" · Applying effects", L" · Mica active", L" · Window effects only", L" · Electron"};
+        constexpr std::array colors{L"#B39BB8", L"#F4BD81", L"#FFA664", L"#84E2BC", L"#F7D49A", L"#F4BD81"};
         StackPanel body;
         body.Spacing(10);
         Grid titleRow;
@@ -756,7 +756,8 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         setupProgress.Visibility(Visibility::Visible);
         setupProgress.IsActive(true);
         completion.Visibility(Visibility::Collapsed);
-        clientHint.Text(enable ? L"Closing Discord and launching it with your theme…" : L"Removing effects and closing the themed session…");
+        clientHint.Text(enable ? L"Waiting for Discord to finish starting, then restarting with your theme…"
+                               : L"Waiting for Discord to finish starting, then removing the effects…");
         RefreshClients(true);
         apartment_context ui;
         hstring failure;

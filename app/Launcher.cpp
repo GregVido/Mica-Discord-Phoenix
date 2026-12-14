@@ -5,6 +5,7 @@
 #include <shlobj.h>
 #include <shellapi.h>
 #include <tlhelp32.h>
+#include <winrt/Windows.Data.Json.h>
 #include <winrt/base.h>
 
 #include <algorithm>
@@ -159,7 +160,7 @@ std::optional<Build> InspectDiscord(DWORD pid, path const& root, wchar_t const* 
     return Build{image, version.starts_with(L"phoenix-")};
 }
 
-Running FindRunning(DiscordChannel channel, DWORD ignore = 0)
+Running FindRunning(DiscordChannel channel, DWORD ignore = 0, bool nativeOnly = false)
 {
     auto const root = DiscordRoot(channel);
     auto const imageName = GetEdition(channel).image;
@@ -168,12 +169,16 @@ Running FindRunning(DiscordChannel channel, DWORD ignore = 0)
     winrt::handle processes{ snapshot };
     PROCESSENTRY32W entry{};
     entry.dwSize = sizeof(entry);
+    Running classic;
     for (bool valid = Process32FirstW(processes.get(), &entry); valid;
          valid = Process32NextW(processes.get(), &entry)) {
         if (entry.th32ProcessID == ignore || _wcsicmp(entry.szExeFile, imageName) != 0) continue;
-        if (auto build = InspectDiscord(entry.th32ProcessID, root, imageName)) return {entry.th32ProcessID, std::move(*build)};
+        if (auto build = InspectDiscord(entry.th32ProcessID, root, imageName)) {
+            if (build->native) return {entry.th32ProcessID, std::move(*build)};
+            if (!nativeOnly && !classic.pid) classic = {entry.th32ProcessID, std::move(*build)};
+        }
     }
-    return {};
+    return classic;
 }
 
 BOOL CALLBACK CloseDiscordWindow(HWND window, LPARAM parameter)
@@ -184,8 +189,65 @@ BOOL CALLBACK CloseDiscordWindow(HWND window, LPARAM parameter)
     return TRUE;
 }
 
+uint64_t FileTimeTicks(FILETIME time)
+{
+    return (static_cast<uint64_t>(time.dwHighDateTime) << 32) | time.dwLowDateTime;
+}
+
+std::optional<bool> PhoenixBootStable(path const& marker, std::wstring_view version, uint64_t created)
+{
+    constexpr uint64_t WindowsEpochMs = 11644473600000;
+    std::ifstream input(marker, std::ios::binary);
+    if (!input) return std::nullopt;
+    std::array<char, 512> bytes{};
+    input.read(bytes.data(), bytes.size());
+    if (!input.eof()) return std::nullopt;
+    using winrt::Windows::Data::Json::JsonObject;
+    JsonObject data{nullptr};
+    try {
+        if (!JsonObject::TryParse(winrt::to_hstring(std::string_view(bytes.data(), static_cast<size_t>(input.gcount()))), data) ||
+            data.GetNamedNumber(L"schema", 0) != 1 || data.GetNamedString(L"version", L"") != version) return std::nullopt;
+        auto const started = data.GetNamedNumber(L"started_at", 0);
+        auto const processStart = static_cast<double>(created / 10000 - WindowsEpochMs);
+        if (started < processStart - 1000) return std::nullopt;
+        auto const attempts = data.GetNamedNumber(L"attempts", -1);
+        if (attempts < 0) return std::nullopt;
+        return attempts == 0;
+    } catch (winrt::hresult_error const&) {
+        return std::nullopt;
+    }
+}
+
+void WaitForPhoenixStartup(DiscordChannel channel)
+{
+    auto const running = FindRunning(channel, 0, true);
+    if (!running.pid) return;
+    winrt::handle process{OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, running.pid)};
+    if (!process) return;
+    FILETIME created{}, exited{}, kernel{}, user{};
+    if (!GetProcessTimes(process.get(), &created, &exited, &kernel, &user)) return;
+    auto const start = FileTimeTicks(created);
+    auto const version = running.build.image.parent_path().filename().native().substr(8);
+    auto const marker = DiscordRoot(channel) / L"phoenix" / L"boot-state";
+    // The marker is owned by Discord. A healthy start resets its attempt count to zero.
+    while (WaitForSingleObject(process.get(), 0) == WAIT_TIMEOUT) {
+        auto const stable = PhoenixBootStable(marker, version, start);
+        if (stable == true) return;
+        FILETIME now{};
+        GetSystemTimeAsFileTime(&now);
+        auto const current = FileTimeTicks(now);
+        auto const elapsedMs = current >= start ? (current - start) / 10000 : 0;
+        if (!stable && elapsedMs >= 35000) return;
+        if (elapsedMs >= 70000) {
+            throw winrt::hresult_error(E_FAIL, L"Discord Phoenix has not finished starting. Wait for its window to finish loading and try again.");
+        }
+        WaitForSingleObject(process.get(), 250);
+    }
+}
+
 void CloseDiscord(DiscordChannel channel)
 {
+    WaitForPhoenixStartup(channel);
     auto const deadline = std::chrono::steady_clock::now() + 10s;
     for (auto running = FindRunning(channel); running.pid; running = FindRunning(channel)) {
         if (std::chrono::steady_clock::now() >= deadline) {
@@ -271,9 +333,10 @@ bool ClientSession(DiscordChannel channel)
     return static_cast<bool>(session);
 }
 
-ClientState RunningState(DiscordChannel channel, DWORD pid)
+ClientState RunningState(DiscordChannel channel, Running const& running, bool expectsPhoenix)
 {
-    if (!pid) return ClientState::Closed;
+    if (!running.pid) return ClientState::Closed;
+    if (expectsPhoenix && !running.build.native) return ClientState::Electron;
     if (EnabledEvent(channel, L"Native")) return ClientState::Active;
     if (EnabledEvent(channel, L"WindowOnly")) return ClientState::WindowOnly;
     return ClientSession(channel) ? ClientState::Applying : ClientState::Open;
@@ -359,9 +422,9 @@ std::vector<DiscordClient> ScanClients()
         if (!installed || !launch) continue;
         auto const version = installed->image.parent_path().filename().native();
         auto const label = installed->native ? L"Phoenix " + version.substr(8) : L"Classic " + version.substr(4);
-        auto const pid = FindRunning(channel).pid;
+        auto const running = FindRunning(channel);
         clients.push_back({channel, launch->image, label, configured.at(static_cast<size_t>(channel)),
-                           RunningState(channel, pid), HasVisibleWindow(pid)});
+                           RunningState(channel, running, installed->native), HasVisibleWindow(running.pid)});
     }
     return clients;
 }
@@ -415,6 +478,7 @@ void WatchChannel(DiscordChannel channel, HANDLE stopped)
     if (!ready) winrt::throw_last_error();
     auto refresh = Clock::time_point{};
     bool enabled{};
+    bool expectsPhoenix{};
     unsigned long lastPid{};
     path prepared;
     std::filesystem::file_time_type modified{};
@@ -429,7 +493,8 @@ void WatchChannel(DiscordChannel channel, HANDLE stopped)
             if (!enabled) { ResetEvent(ready.get()); continue; }
             try {
                 auto const installed = FindInstalled(channel);
-                if (installed && installed->native) {
+                expectsPhoenix = installed && installed->native;
+                if (expectsPhoenix) {
                     auto const time = std::filesystem::last_write_time(installed->image);
                     if (installed->image != prepared || time != modified) {
                         layout = FindPhoenixLayout(installed->image);
@@ -441,7 +506,7 @@ void WatchChannel(DiscordChannel channel, HANDLE stopped)
             SetEvent(ready.get());
         }
         if (!enabled || ClientSession(channel)) continue;
-        auto const running = FindRunning(channel, lastPid);
+        auto const running = FindRunning(channel, lastPid, expectsPhoenix);
         if (!running.pid) continue;
         winrt::handle session{CreateMutexW(nullptr, FALSE, ChannelObject(channel, L"Session").c_str())};
         if (GetLastError() == ERROR_ALREADY_EXISTS || !session) continue;
@@ -494,7 +559,9 @@ void OpenDiscord(DiscordChannel channel)
 
 void ConfigureDiscord(DiscordChannel channel, bool enable)
 {
-    if (!FindInstalled(channel) || !FindOfficial(channel)) {
+    auto const build = FindInstalled(channel);
+    auto const official = FindOfficial(channel);
+    if (!build || !official) {
         throw winrt::hresult_error(E_FAIL, L"Install this Discord channel before configuring Mica.");
     }
     winrt::handle operation{CreateMutexW(nullptr, FALSE, L"Local\\MicaDiscordPhoenix.Configure")};
@@ -524,7 +591,12 @@ void ConfigureDiscord(DiscordChannel channel, bool enable)
             auto const deadline = std::chrono::steady_clock::now() + 3s;
             while (EnabledEvent(channel, L"Ready") && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(50ms);
         }
-        if (enable || wasOpen) OpenDiscord(channel);
+        if (enable && build->native && official->arguments.empty()) {
+            // Ask the official bootstrapper for Phoenix for this themed launch.
+            OpenFile(official->image, L"--distribution=phoenix");
+        } else if (enable || wasOpen) {
+            OpenDiscord(channel);
+        }
     } catch (...) {
         try {
             SaveChannels(original);
@@ -536,10 +608,14 @@ void ConfigureDiscord(DiscordChannel channel, bool enable)
     }
     if (!enable) return;
     auto const deadline = std::chrono::steady_clock::now() + 15s;
+    ClientState state{};
     while (std::chrono::steady_clock::now() < deadline) {
-        auto const state = RunningState(channel, FindRunning(channel).pid);
+        state = RunningState(channel, FindRunning(channel), build->native);
         if (state == ClientState::Active || state == ClientState::WindowOnly) return;
         std::this_thread::sleep_for(100ms);
+    }
+    if (state == ClientState::Electron) {
+        throw winrt::hresult_error(E_FAIL, L"Discord fell back to Electron. Use Discord Settings → Phoenix to switch back after Phoenix can finish starting.");
     }
     auto const last = Tail(LaunchLog(channel));
     auto const message = L"Mica was registered, but Discord has not confirmed the effects. " +
@@ -581,10 +657,11 @@ int RunDiscord()
     if (existing) { OpenDiscord(channel); return 0; }
     winrt::handle anySession{CreateMutexW(nullptr, FALSE, SessionMutex)};
     if (!anySession) winrt::throw_last_error();
-    if (auto const running = FindRunning(channel); running.pid) {
+    auto const build = FindInstalled(channel);
+    if (auto const running = FindRunning(channel, 0, build && build->native); running.pid) {
         return Render(channel, running.build, running.pid, running.build.native ? FindPhoenixLayout(running.build.image) : PhoenixLayout{});
     }
-    if (auto const build = FindInstalled(channel)) return Render(channel, *build);
+    if (build) return Render(channel, *build);
     throw winrt::hresult_error(E_FAIL, std::wstring(ChannelLabel(channel)) + L" was not found. Install it or select another channel.");
 }
 

@@ -171,7 +171,8 @@ JsonObject EncodeProfile(Profile const& profile)
     icon.SetNamedValue(L"mode", JsonValue::CreateStringValue(IconNames.at(static_cast<size_t>(profile.homeIcon.mode))));
     icon.SetNamedValue(L"flameColor", JsonValue::CreateStringValue(FormatRgb(profile.homeIcon.rgb)));
     std::wstring_view const asset(profile.homeIcon.asset.data(), profile.homeIcon.asset.size());
-    if (ValidIconAsset(asset)) icon.SetNamedValue(L"asset", JsonValue::CreateStringValue(asset));
+    // The full 32-character ID has no trailing null for a borrowed HSTRING.
+    if (ValidIconAsset(asset)) icon.SetNamedValue(L"asset", JsonValue::CreateStringValue(hstring(asset)));
     document.SetNamedValue(L"homeIcon", icon);
     JsonObject areas;
     for (size_t i = 0; i < Keys.size(); ++i) {
@@ -223,9 +224,46 @@ Profile LoadProfile(std::filesystem::path const& path)
     return std::filesystem::exists(path) ? DecodeProfile(ReadDocument(path)) : Profile{};
 }
 
-void SaveProfile(std::filesystem::path const& path, Profile const& profile)
+int StartupProfile::SelectedIndex(std::vector<Theme> const& themes) const
 {
-    WriteDocument(path, EncodeProfile(profile));
+    if (activeTheme && activeTheme->empty()) return -1;
+    int match = -1;
+    for (size_t i = 0; i < themes.size(); ++i) {
+        if (themes[i].profile != profile) continue;
+        if (activeTheme) {
+            if (SameThemeName(themes[i].name, *activeTheme)) return static_cast<int>(i);
+        } else {
+            // Legacy profiles have no name. Only infer an unambiguous match.
+            if (match >= 0) return -1;
+            match = static_cast<int>(i);
+        }
+    }
+    return match;
+}
+
+StartupProfile LoadStartupProfile(std::filesystem::path const& path)
+{
+    StartupProfile saved;
+    if (!std::filesystem::exists(path)) return saved;
+    auto const document = ReadDocument(path);
+    saved.profile = DecodeProfile(document);
+    if (document.HasKey(L"activeTheme")) saved.activeTheme = document.GetNamedString(L"activeTheme").c_str();
+    else saved.activeTheme.reset();
+    saved.custom = document.HasKey(L"customProfile") ? DecodeProfile(document.GetNamedObject(L"customProfile")) : saved.profile;
+    return saved;
+}
+
+void SaveProfile(std::filesystem::path const& path, Profile const& profile, std::wstring_view activeTheme)
+{
+    // Keep the entire active look at the root so the Windows sign-in monitor
+    // and older launchers can load it without opening the theme library.
+    auto document = EncodeProfile(profile);
+    if (!activeTheme.empty()) {
+        auto const saved = LoadStartupProfile(path);
+        document.SetNamedValue(L"customProfile", EncodeProfile(saved.custom));
+    }
+    document.SetNamedValue(L"activeTheme", JsonValue::CreateStringValue(activeTheme.empty() ? std::wstring{} : ThemeName(activeTheme)));
+    WriteDocument(path, document);
 }
 
 std::wstring ThemeName(std::wstring_view input)

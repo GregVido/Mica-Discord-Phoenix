@@ -336,6 +336,62 @@ enum class Point { Window, LowerRoot, Draw, Prepare, Restore };
 
 struct Breakpoint { Point point{}; uintptr_t address{}; };
 
+struct QuadList {
+    uintptr_t address;
+    size_t length;
+    bool operator==(QuadList const&) const = default;
+};
+
+constexpr size_t MaxSceneQuads = 4096;
+
+// A photo needs more paint primitives than the compact flame. Keep a single
+// bounded frame buffer per client. Phoenix only reads its view during frame
+// preparation, and the original list and its storage are left intact.
+struct HomeImageSurface {
+    static constexpr size_t Capacity = MaxSceneQuads + HomeImageSide * HomeImageSide + 1;
+    static constexpr DWORD Bytes = Capacity * sizeof(SceneQuad);
+
+    winrt::handle mapping;
+    SceneQuad* pixels{};
+    void* view{};
+    HANDLE client{};
+    uintptr_t activeList{};
+    QuadList original{}, frame{};
+
+    ~HomeImageSurface()
+    {
+        if (pixels) UnmapViewOfFile(pixels);
+        if (view && !activeList) UnmapViewOfFile2(client, view, 0);
+    }
+
+    bool Prepare(HANDLE process, uintptr_t list, QuadList source, std::span<SceneQuad const> painted)
+    {
+        if (activeList || painted.size() <= source.length || painted.size() > Capacity) return false;
+        if (!mapping) {
+            client = process;
+            mapping.attach(CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, Bytes, nullptr));
+            if (!mapping) return false;
+            pixels = static_cast<SceneQuad*>(MapViewOfFile(mapping.get(), FILE_MAP_WRITE, 0, 0, Bytes));
+            if (pixels) view = MapViewOfFile2(mapping.get(), client, 0, nullptr, Bytes, 0, PAGE_READONLY);
+        }
+        if (!view) return false;
+        std::memcpy(pixels, painted.data(), painted.size_bytes());
+        original = source;
+        frame = {reinterpret_cast<uintptr_t>(view), painted.size()};
+        if (!Write(client, list, frame)) return false;
+        activeList = list;
+        return true;
+    }
+
+    void Restore() noexcept
+    {
+        QuadList current{};
+        if (!activeList || !Read(client, activeList, current)) return;
+        if (current == frame && !Write(client, activeList, original)) return;
+        if (current == frame || current.address != frame.address) activeList = 0;
+    }
+};
+
 class SceneSession {
 public:
     SceneSession(PhoenixLayout layout, CompositionProbe probe, PROCESS_INFORMATION child,
@@ -521,7 +577,7 @@ private:
         if (!PhoenixWindow(candidate) || GetWindow(candidate, GW_OWNER) ||
             (IsWindowVisible(window) && (colored || (!initializing && !IsWindowVisible(candidate))))) return false;
         window = candidate;
-        flameTile.reset();
+        homeTile.reset();
         renderer = 0;
         requested.reset();
         requestedFrame.reset();
@@ -578,10 +634,12 @@ private:
             if (!Read(process.get(), context.Rdx + layout.rendererWindowOffset, target) || !TrackWindow(target)) return;
             renderer = context.Rdx;
         }
+        if (imageSurface.activeList) return; // A second frame must never reuse an in-flight image.
         if (restoreAddress) Restore();
-        struct QuadList { uintptr_t address; size_t length; } list{};
-        if (!Read(process.get(), context.R8 + layout.sceneQuadsOffset, list) ||
-            !list.address || !list.length || list.length > 4096) return;
+        QuadList list{};
+        auto const sceneList = context.R8 + layout.sceneQuadsOffset;
+        if (!Read(process.get(), sceneList, list) ||
+            !list.address || !list.length || list.length > MaxSceneQuads) return;
         original.resize(list.length);
         auto const bytes = original.size() * sizeof(SceneQuad);
         SIZE_T read{};
@@ -592,14 +650,18 @@ private:
         if (!TintScene(modified, profile, scale, !translucent || !lowerHidden)) return;
         auto const now = Clock::now();
         auto const elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - started);
-        auto const phase = animateFlame ? static_cast<float>(elapsed.count() % 1920) / 1920.f : 0.f;
-        flameTile = PaintHomeFlame(modified, profile, phase);
-        restoreAddress = list.address;
+        auto const phase = animateHome ? static_cast<float>(elapsed.count() % 1920) / 1920.f : 0.f;
         restoreThread = id;
-        SIZE_T written{};
-        if (!WriteProcessMemory(process.get(), reinterpret_cast<void*>(list.address), modified.data(), bytes, &written) || written != bytes) {
-            Restore();
-            return;
+        homeTile = PaintHomeImage(modified, profile, homeImage.Pixels());
+        if (!homeTile || !imageSurface.Prepare(process.get(), sceneList, list, modified)) {
+            modified.resize(list.length);
+            homeTile = PaintHomeFlame(modified, profile, phase);
+            restoreAddress = list.address;
+            SIZE_T written{};
+            if (!WriteProcessMemory(process.get(), reinterpret_cast<void*>(list.address), modified.data(), bytes, &written) || written != bytes) {
+                Restore();
+                return;
+            }
         }
         colored = true;
         renderedRevision = profileRevision;
@@ -607,6 +669,7 @@ private:
 
     void Restore() noexcept
     {
+        imageSurface.Restore();
         if (!restoreAddress) return;
         SIZE_T size{};
         auto const bytes = original.size() * sizeof(SceneQuad);
@@ -620,7 +683,7 @@ private:
                 }
             };
             for (size_t i = 0; i < original.size(); ++i) {
-                if (flameTile || original[i].tag == SceneQuad::LinearGradient) {
+                if (homeTile || original[i].tag == SceneQuad::LinearGradient) {
                     // Compacted fills and shadow gradients need their geometry
                     // and paint restored together, only if still unchanged.
                     restoreField(restored[i], modified[i], original[i]);
@@ -666,24 +729,27 @@ private:
         status(L"Reopening Discord Phoenix to apply the saved look…");
     }
 
-    void RefreshFlame(Clock::time_point now)
+    void RefreshHome(Clock::time_point now)
     {
-        if (profile.homeIcon.mode != HomeIconMode::Flame || !flameTile || now < nextFlame) return;
-        nextFlame = now + 100ms;
+        if (!homeTile || now < nextHome) return;
+        auto const custom = profile.homeIcon.mode == HomeIconMode::Image;
+        if (custom && !homeImage.Animated()) return;
+        nextHome = now + (custom ? 50ms : 100ms);
         if (now >= nextMotionCheck) {
             BOOL enabled = TRUE;
             SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0);
-            animateFlame = enabled != FALSE;
+            animateHome = enabled != FALSE;
             nextMotionCheck = now + 2s;
         }
         // Even a continuously updating chat can reuse a cached server rail.
         // Only suspend the timer when hidden or during a live window drag.
-        if (!animateFlame || !IsWindowVisible(window) || IsIconic(window)) return;
+        if (!animateHome || !IsWindowVisible(window) || IsIconic(window)) return;
         GUITHREADINFO gui{sizeof(gui)};
         if (GetGUIThreadInfo(GetWindowThreadProcessId(window, nullptr), &gui) && (gui.flags & GUI_INMOVESIZE)) return;
-        POINT center{static_cast<LONG>(flameTile->x + flameTile->width * .5f),
-                     static_cast<LONG>(flameTile->y + flameTile->height * .5f)};
+        POINT center{static_cast<LONG>(homeTile->x + homeTile->width * .5f),
+                     static_cast<LONG>(homeTile->y + homeTile->height * .5f)};
         if (!ClientToScreen(window, &center) || GetAncestor(WindowFromPoint(center), GA_ROOT) != window) return;
+        if (custom && !homeImage.Update(profile.homeIcon, now, true)) return;
         effects.Submit(window, std::nullopt, true);
     }
 
@@ -722,10 +788,11 @@ private:
         if (auto const failedWindow = effects.TakeFrameError(); failedWindow && failedWindow == window) {
             status(L"Windows did not apply the window border or corners.");
         }
-        auto const custom = profile.homeIcon.mode == HomeIconMode::Image ? profile.homeIcon : HomeIconStyle{};
-        homeIcon.Update(window, custom, profile.palette[Servers].rgb);
+        // Decode only outside the frame pass. Static pictures need no timer.
+        bool const loaded = homeImage.Update(profile.homeIcon, now, false);
         if (!IsWindow(window)) return;
-        RefreshFlame(now);
+        if (loaded) effects.Submit(window, std::nullopt, true);
+        RefreshHome(now);
         if (requestedFrame != profile.frame) {
             requestedFrame = profile.frame;
             effects.Submit(window, std::nullopt, false, profile.frame);
@@ -781,7 +848,8 @@ private:
     RenderStatus const& status;
     HandoffRecovery* handoff;
     WindowEffects effects;
-    HomeIconOverlay homeIcon{AppData() / L"icons", Executable().parent_path() / L"logo-animated.gif"};
+    HomeImageFrames homeImage{AppData() / L"icons"};
+    HomeImageSurface imageSurface;
     uintptr_t base{}, lowerRoot{}, renderer{}, restoreAddress{};
     DWORD restoreThread{};
     HWND window{};
@@ -792,9 +860,9 @@ private:
     Backdrop applied;
     std::optional<Backdrop> requested;
     std::optional<FrameStyle> requestedFrame;
-    std::optional<SceneRect> flameTile;
-    Clock::time_point nextFlame{}, nextMotionCheck{};
-    bool animateFlame{true};
+    std::optional<SceneRect> homeTile;
+    Clock::time_point nextHome{}, nextMotionCheck{};
+    bool animateHome{true};
     bool backgroundAccepted{true};
     bool initialBreak{true}, translucent{}, lowerHidden{}, hdrProtected{}, colored{}, framed{}, reported{}, backdropFailed{};
     unsigned startupPaints{};

@@ -87,6 +87,7 @@ public:
         return bitmap->SelectActiveFrame(&Gdiplus::FrameDimensionTime, index) == Gdiplus::Ok;
     }
 
+    bool Animated() const { return delays.size() > 1; }
     Gdiplus::Bitmap& Bitmap() const { return *bitmap; }
 private:
     winrt::com_ptr<IStream> stream;
@@ -95,6 +96,49 @@ private:
     UINT index{};
     Clock::time_point next{};
 };
+
+using HomePixels = std::array<uint32_t, HomeImageSide * HomeImageSide>;
+
+bool ScaleHomeImage(Gdiplus::Bitmap& source, HomePixels& pixels)
+{
+    constexpr int side = static_cast<int>(HomeImageSide);
+    auto const width = static_cast<float>(source.GetWidth());
+    auto const height = static_cast<float>(source.GetHeight());
+    auto const scale = side / std::max(width, height);
+    Gdiplus::RectF target((side - width * scale) / 2, (side - height * scale) / 2,
+                          width * scale, height * scale);
+    {
+        Gdiplus::Bitmap canvas(side, side, side * 4, PixelFormat32bppPARGB, reinterpret_cast<BYTE*>(pixels.data()));
+        Gdiplus::Graphics graphics(&canvas);
+        graphics.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+        graphics.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+        Gdiplus::ImageAttributes edges;
+        edges.SetWrapMode(Gdiplus::WrapModeTileFlipXY);
+        if (graphics.DrawImage(&source, target, 0.f, 0.f, width, height, Gdiplus::UnitPixel, &edges) != Gdiplus::Ok)
+            return false;
+    }
+
+    // Soften the four outer corners in premultiplied space. A GDI+ clip
+    // would leave a staircase around the small tile.
+    constexpr int radius = 6;
+    for (int y = 0; y < radius; ++y) {
+        for (int x = 0; x < radius; ++x) {
+            float const dx = radius - x - .5f, dy = radius - y - .5f;
+            float const coverage = std::clamp(radius + .5f - std::sqrt(dx * dx + dy * dy), 0.f, 1.f);
+            if (coverage == 1) continue;
+            for (int row : {y, side - 1 - y}) {
+                for (int column : {x, side - 1 - x}) {
+                    auto& pixel = pixels[row * side + column];
+                    uint32_t result{};
+                    for (int shift = 0; shift < 32; shift += 8)
+                        result |= static_cast<uint32_t>(((pixel >> shift) & 255) * coverage + .5f) << shift;
+                    pixel = result;
+                }
+            }
+        }
+    }
+    return true;
+}
 
 struct Request {
     HWND owner{};
@@ -422,6 +466,63 @@ HomeIconStyle StoreIcon(std::filesystem::path const& directory, std::span<uint8_
         throw winrt::hresult_error(E_FAIL, L"The icon could not be saved in the theme library.");
     }
     return icon;
+}
+
+struct HomeImageFrames::State {
+    std::filesystem::path assets;
+    std::array<wchar_t, 32> asset{};
+    std::optional<Image> image;
+    HomePixels pixels{};
+};
+
+HomeImageFrames::HomeImageFrames(std::filesystem::path assets) : state(std::make_unique<State>())
+{
+    state->assets = std::move(assets);
+}
+
+HomeImageFrames::~HomeImageFrames() = default;
+
+bool HomeImageFrames::Update(HomeIconStyle const& icon, Clock::time_point now, bool animate)
+{
+    bool const visible = state->image.has_value();
+    if (icon.mode != HomeIconMode::Image) {
+        state->asset = {};
+        state->image.reset();
+        return visible;
+    }
+    // Every import gets a fresh asset ID. A palette change should neither
+    // reload a file nor restart a playing GIF.
+    if (icon.asset != state->asset) {
+        state->asset = icon.asset;
+        state->image.reset();
+        try {
+            state->image.emplace(ReadIconBytes(IconAssetPath(state->assets, icon)));
+        } catch (winrt::hresult_error const&) { return visible; }
+        catch (std::exception const&) { return visible; }
+        state->image->Advance(now, animate);
+    } else if (!state->image || !state->image->Advance(now, animate)) {
+        return false;
+    }
+
+    HomePixels next{};
+    if (!ScaleHomeImage(state->image->Bitmap(), next)) {
+        state->image.reset();
+        return visible;
+    }
+    if (visible && state->pixels == next) return false;
+    state->pixels = next;
+    return true;
+}
+
+std::span<uint32_t const> HomeImageFrames::Pixels() const
+{
+    if (!state->image) return {};
+    return state->pixels;
+}
+
+bool HomeImageFrames::Animated() const
+{
+    return state->image && state->image->Animated();
 }
 
 struct HomeIconOverlay::State {

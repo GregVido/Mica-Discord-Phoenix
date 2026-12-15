@@ -67,6 +67,8 @@ inline constexpr std::array Presets{
     }}},
 };
 
+inline constexpr size_t HomeImageSide = 36;
+
 struct HomeIconStyle {
     HomeIconMode mode{HomeIconMode::Discord};
     uint32_t rgb{0xFF985A};
@@ -94,13 +96,23 @@ uint32_t ParseRgb(std::wstring_view color);
 std::wstring_view MaterialName(Material material);
 std::wstring_view HdrName(HdrPolicy policy);
 Profile LoadProfile(std::filesystem::path const& path);
-void SaveProfile(std::filesystem::path const& path, Profile const& profile);
+void SaveProfile(std::filesystem::path const& path, Profile const& profile, std::wstring_view activeTheme = {});
 
 struct Theme {
     std::wstring name;
     Profile profile;
     bool operator==(Theme const&) const = default;
 };
+
+struct StartupProfile {
+    Profile profile;
+    Profile custom;
+    // Missing in older files. An empty name explicitly selects the custom editor.
+    std::optional<std::wstring> activeTheme{std::wstring{}};
+    int SelectedIndex(std::vector<Theme> const& themes) const;
+};
+
+StartupProfile LoadStartupProfile(std::filesystem::path const& path);
 
 std::wstring ThemeName(std::wstring_view input);
 bool SameThemeName(std::wstring_view first, std::wstring_view second);

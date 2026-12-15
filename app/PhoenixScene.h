@@ -40,5 +40,7 @@ static_assert(offsetof(SceneQuad, corners) == 0x80);
 
 bool TintScene(std::span<SceneQuad> quads, Profile const& profile, float scale, bool opaque);
 std::optional<SceneRect> PaintHomeFlame(std::span<SceneQuad> quads, Profile const& profile, float phase);
+std::optional<SceneRect> PaintHomeImage(std::vector<SceneQuad>& quads, Profile const& profile,
+                                        std::span<uint32_t const> pixels);
 
 }

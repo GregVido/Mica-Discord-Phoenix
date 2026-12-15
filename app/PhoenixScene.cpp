@@ -202,8 +202,7 @@ struct HomeSlot {
     SceneRect button, visible;
 };
 
-// Home scrolls with the divider below it. The rail mask stays put, even
-// when only the bottom of Home is visible below the title bar.
+// The rail mask stays put as Home, pending DMs and the divider scroll.
 std::optional<HomeSlot> HomeTile(std::span<SceneQuad const> scene)
 {
     for (auto const& quad : scene) {
@@ -213,12 +212,37 @@ std::optional<HomeSlot> HomeTile(std::span<SceneQuad const> scene)
             rail.width < 32 || rail.width > 360 || rail.height < rail.width) continue;
         auto const unit = rail.width / 72;
         auto const near = [unit](float a, float b) { return std::abs(a - b) <= 1.5f * unit; };
-        auto const top = rect.y - 48 * unit;
         if (rect.height > 0 && rect.height <= 2 * unit && near(rect.width, 32 * unit) &&
-            near(rect.x, 20 * unit) && top <= rail.y + unit && rail.y > 0 && top + 40 * unit > rail.y) {
+            near(rect.x, 20 * unit) && rail.y > 0 && rect.y <= rail.y + rail.height) {
+            float top = rect.y - 48 * unit;
+            // Unread DMs get their own rows above the first divider. Their
+            // short left markers and notification badges move with them.
+            // Count them even when the last one occupies Home's usual spot.
+            for (size_t rows = 0; rows < scene.size() && top + 40 * unit > rail.y; ++rows) {
+                bool const pending = std::ranges::any_of(scene, [&](SceneQuad const& part) {
+                    if (part.tag != 0) return false;
+                    auto const& b = part.bounds;
+                    bool const marker = near(b.x, -12 * unit) && near(b.width, 16 * unit) &&
+                        near(b.height, 8 * unit) && near(b.y, top + 16 * unit);
+                    bool const badge = near(b.x + b.width, 56 * unit) && b.width >= 15 * unit &&
+                        b.width <= 36 * unit && near(b.height, 16 * unit) && near(b.y, top + 24 * unit);
+                    return marker || badge;
+                });
+                if (!pending) break;
+                top -= 48 * unit;
+            }
+            if (top > rail.y + unit || top + 40 * unit <= rail.y) return {};
             SceneRect const button{16 * unit, top, 40 * unit, 40 * unit};
             auto const visibleTop = std::max(top, rail.y);
-            return HomeSlot{button, {button.x, visibleTop, button.width, top + button.height - visibleTop}};
+            HomeSlot const slot{button, {button.x, visibleTop, button.width, top + button.height - visibleTop}};
+            // Both the flame and imported pictures must yield to sheets over Home.
+            auto const& tile = slot.visible;
+            for (auto const& q : scene) {
+                if (q.order > scene.front().order && q.bounds.x <= tile.x && q.bounds.y <= tile.y &&
+                    q.bounds.x + q.bounds.width >= tile.x + tile.width &&
+                    q.bounds.y + q.bounds.height >= tile.y + tile.height && q.color.alpha > 0) return {};
+            }
+            return slot;
         }
     }
     return {};
@@ -407,10 +431,6 @@ std::optional<SceneRect> PaintHomeFlame(std::span<SceneQuad> quads, Profile cons
     std::array<size_t, FlameParts / 4> fills{};
     size_t count{};
     for (size_t i = 1; i < quads.size(); ++i) {
-        auto const& q = quads[i];
-        if (q.order > quads.front().order && q.bounds.x <= tile.x && q.bounds.y <= tile.y &&
-            q.bounds.x + q.bounds.width >= tile.x + tile.width &&
-            q.bounds.y + q.bounds.height >= tile.y + tile.height && q.color.alpha > 0) return {};
         if (count < fills.size() && i + RoundedPanelQuads <= quads.size() &&
             CompleteFill(quads.subspan(i, RoundedPanelQuads))) {
             fills[count++] = i;
@@ -434,6 +454,57 @@ std::optional<SceneRect> PaintHomeFlame(std::span<SceneQuad> quads, Profile cons
     auto const order = std::max(quads.front().order + 3, quads[target - 1].order);
     DrawFlame(quads.subspan(target), *slot, order, profile, phase);
     return tile;
+}
+
+std::optional<SceneRect> PaintHomeImage(std::vector<SceneQuad>& quads, Profile const& profile,
+                                        std::span<uint32_t const> pixels)
+{
+    if (profile.homeIcon.mode != HomeIconMode::Image || pixels.size() != HomeImageSide * HomeImageSide) return {};
+    auto const slot = HomeTile(quads);
+    if (!slot) return {};
+    auto const order = std::max(quads.front().order + 3, quads.back().order);
+    auto const& tile = slot->button;
+    float const scale = tile.width / 40;
+    auto const background = profile.palette[Servers].rgb;
+    auto const inset = (40.f - HomeImageSide) * .5f * scale;
+    quads.reserve(quads.size() + pixels.size() + 1);
+    auto& base = quads.emplace_back();
+    base.bounds = tile;
+    base.clip = slot->visible;
+    base.corners.fill(10 * scale);
+    base.order = order;
+    base.color = ToSceneColor({background, 100});
+
+    // The image is premultiplied. Flatten translucent edges on the opaque
+    // Home tile so that transparent pixels never reveal the old logo.
+    auto const composite = [background](uint32_t pixel) {
+        auto const remaining = 255 - (pixel >> 24);
+        auto const channel = [&](unsigned shift) {
+            return ((pixel >> shift) & 255) + (((background >> shift) & 255) * remaining + 127) / 255;
+        };
+        return (channel(16) << 16) | (channel(8) << 8) | channel(0);
+    };
+    // Merge flat horizontal runs and share rounded pixel boundaries at
+    // fractional DPI. All coordinates remain relative to this frame's rail.
+    auto const x = [&](size_t col) { return std::round(tile.x + inset + col * scale); };
+    auto const y = [&](size_t row) { return std::round(tile.y + inset + row * scale); };
+    for (size_t row = 0; row < HomeImageSide; ++row) {
+        auto const top = std::max(y(row), slot->visible.y);
+        auto const bottom = y(row + 1);
+        if (bottom <= top) continue;
+        auto const line = pixels.subspan(row * HomeImageSide, HomeImageSide);
+        for (size_t col = 0; col < line.size();) {
+            auto const start = col;
+            auto const pixel = line[col++];
+            while (col < line.size() && line[col] == pixel) ++col;
+            if (!(pixel >> 24)) continue;
+            auto& run = quads.emplace_back();
+            run.order = order;
+            run.bounds = run.clip = {x(start), top, x(col) - x(start), bottom - top};
+            run.color = ToSceneColor({composite(pixel), 100});
+        }
+    }
+    return slot->visible;
 }
 
 }

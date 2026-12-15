@@ -321,6 +321,75 @@ void TestHomeFlame()
         profile.homeIcon.mode = mode;
         Check(unchanged(makeScene(1, 0)), "Respect Discord and imported icon modes");
     }
+
+    profile.homeIcon.mode = mica::HomeIconMode::Image;
+    constexpr auto side = mica::HomeImageSide;
+    std::array<uint32_t, side * side> pixels{};
+    pixels[0] = pixels[1] = 0xff00ff00;
+    pixels.back() = 0x80800000;
+    profile.palette[mica::Servers].rgb = 0;
+    for (float scale : {1.f, 1.25f, 1.5f, 2.f}) {
+        for (float scroll : {0.f, 29.f}) {
+            auto const scene = makeScene(scale, scroll);
+            std::vector<mica::SceneQuad> copy(scene.begin(), scene.end());
+            auto tile = mica::PaintHomeImage(copy, profile, pixels);
+            auto const first = scene.size();
+            Check(tile && tile->x == 16 * scale && tile->y == 32 * scale &&
+                  tile->height == (40 - scroll) * scale, "Image and flame follow the same divider");
+            Check(std::memcmp(copy.data(), scene.data(), sizeof(scene)) == 0 &&
+                  copy[first].bounds.y == (32 - scroll) * scale && copy[first].clip.y == tile->y,
+                  "The original scene remains intact and the tile stays inside the rail");
+            Check(copy.size() == first + (scroll ? 2 : 3) && copy.back().color.alpha == 1 &&
+                  std::abs(copy.back().color.lightness - 64.f / 255) < .001f,
+                  "Merge identical runs, skip transparent pixels and composite partially transparent edges");
+            if (!scroll) Check(copy[first + 1].color.hue == 1.f / 3 &&
+                               copy[first + 1].bounds.width == std::round(20 * scale) - std::round(18 * scale),
+                               "Each image pixel belongs to the native button at the current DPI");
+            for (size_t j = first; j < copy.size(); ++j) {
+                Check(copy[j].clip.y >= tile->y && copy[j].order >= scene.back().order,
+                      "Draw above the original logo without crossing the title bar");
+            }
+        }
+    }
+    for (auto const& scene : {obscured, hiddenRail, makeScene(1, 40)}) {
+        std::vector<mica::SceneQuad> copy(scene.begin(), scene.end());
+        Check(!mica::PaintHomeImage(copy, profile, pixels) && copy.size() == scene.size(),
+              "Hidden, covered or unrecognized Home should never leave a floating image");
+    }
+    std::vector<mica::SceneQuad> empty;
+    Check(!mica::PaintHomeImage(empty, profile, pixels), "No Home when the rail is missing");
+    auto const initial = makeScene(1, 0);
+    std::vector<mica::SceneQuad> full(initial.begin(), initial.end());
+    Check(!mica::PaintHomeImage(full, profile, {}), "Missing image data should keep Discord's own icon");
+    for (uint32_t i = 0; i < pixels.size(); ++i) pixels[i] = 0xff000000 | i;
+    Check(mica::PaintHomeImage(full, profile, pixels) && full.size() == initial.size() + 1 + pixels.size(),
+          "A detailed photo fits one complete native frame");
+    // A pending message moves the divider down one row on Stable.
+    // Scrolling can then put that message exactly at Home's usual position.
+    for (float scroll : {0.f, 17.f, 48.f}) {
+        auto inbox = makeScene(1, scroll);
+        inbox[1].bounds.y += 48;
+        inbox.back().tag = 0;
+        inbox.back().bounds = {-12, 96 - scroll, 16, 8};
+        auto withFlame = inbox;
+        auto flame = profile;
+        flame.homeIcon.mode = mica::HomeIconMode::Flame;
+        auto const fire = mica::PaintHomeFlame(withFlame, flame, 0);
+        // The small notification badge also identifies a hovered row.
+        inbox.back().bounds = {40, 104 - scroll, 16, 16};
+        std::vector<mica::SceneQuad> withImage(inbox.begin(), inbox.end());
+        auto const photo = mica::PaintHomeImage(withImage, profile, pixels);
+        Check(scroll < 40 ? fire && photo && fire->height == 40 - scroll && fire->height == photo->height
+                          : !fire && !photo, "Unread DM rows must never take Home's image or hide it");
+        inbox[1].bounds.y += 48;
+        std::vector<mica::SceneQuad> twoRows(inbox.begin(), inbox.end());
+        auto second = twoRows.back();
+        second.bounds = {-12, 144 - scroll, 16, 8};
+        twoRows.push_back(second);
+        auto const doubleInbox = mica::PaintHomeImage(twoRows, profile, pixels);
+        Check(scroll < 40 ? doubleInbox && doubleInbox->y == 32 && doubleInbox->height == 40 - scroll
+                          : !doubleInbox, "Multiple pending conversations share the same Home anchor");
+    }
 }
 
 void TestThemes()
@@ -329,6 +398,7 @@ void TestThemes()
         std::filesystem::path root = std::filesystem::temp_directory_path() /
             (L"MicaDiscordPhoenix-tests-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
         std::filesystem::path library = root / L"themes.json";
+        std::filesystem::path startup = root / L"profile.json";
         std::filesystem::path exported = root / L"export.json";
         std::filesystem::path legacy = root / L"legacy.json";
         std::filesystem::path assets = root / L"icons";
@@ -336,7 +406,7 @@ void TestThemes()
         std::filesystem::path originalIcon, importedIcon;
         ~Scratch() {
             std::error_code ignore;
-            for (auto const& file : {originalIcon, importedIcon, assets, importedAssets, library, exported, legacy, root}) {
+            for (auto const& file : {originalIcon, importedIcon, assets, importedAssets, library, startup, exported, legacy, root}) {
                 std::filesystem::remove(file, ignore);
             }
         }
@@ -405,10 +475,68 @@ void TestThemes()
           "An earlier theme must start without the dark edge artifacts");
     Check(imported.profile.homeIcon == mica::HomeIconStyle{}, "An earlier theme must keep Discord's original icon");
 
+    auto const legacy = mica::LoadStartupProfile(scratch.legacy);
+    Check(!legacy.activeTheme && legacy.SelectedIndex({imported}) == 0,
+          "A unique saved theme must be recognized in an older startup profile without rewriting it");
+    Check(legacy.SelectedIndex({imported, {L"Copy", imported.profile}}) == -1,
+          "Ambiguous older profiles must not pick an arbitrary name");
+
+    mica::SaveProfile(scratch.startup, imported.profile);
+    Check(mica::LoadStartupProfile(scratch.startup).SelectedIndex({imported}) == -1,
+          "An explicit custom choice must stay custom even if the library contains a matching theme");
+    std::vector<mica::Theme> choices{{L"Same colors", profile}, {L"Test palette", profile}};
+    auto select = [&](mica::Theme const& theme) {
+        mica::SaveProfile(scratch.startup, theme.profile, theme.name);
+        auto const saved = mica::LoadStartupProfile(scratch.startup);
+        Check(mica::LoadProfile(scratch.startup) == theme.profile && saved.profile == theme.profile,
+              "Windows sign-in and the editor must read the same self-contained profile");
+        Check(saved.SelectedIndex(choices) == 1 && saved.custom == imported.profile,
+              "Preserve the exact theme identity and last custom settings across activations");
+    };
+    select(choices.back());
+    std::swap(choices.front(), choices.back());
+    Check(mica::LoadStartupProfile(scratch.startup).SelectedIndex(choices) == 0,
+          "Reordering the theme library must not change the active name");
+    std::swap(choices.front(), choices.back());
+    choices.back().name = L"Test palette renamed";
+    select(choices.back());
+    choices.back().profile.palette[mica::Chat].opacity = 3;
+    Check(mica::LoadStartupProfile(scratch.startup).SelectedIndex(choices) == -1,
+          "A stale name must not override a separately applied profile");
+    select(choices.back());
+    Check(mica::LoadStartupProfile(scratch.startup).SelectedIndex({choices.front()}) == -1 &&
+          mica::LoadProfile(scratch.startup) == choices.back().profile,
+          "A missing library entry must leave the startup snapshot intact");
+    mica::SaveProfile(scratch.startup, mica::LoadStartupProfile(scratch.startup).custom);
+    Check(mica::LoadProfile(scratch.startup) == imported.profile &&
+          mica::LoadStartupProfile(scratch.startup).SelectedIndex(choices) == -1,
+          "Returning to the editor must recover the previous custom look");
+
     constexpr uint8_t gif[]{
         'G', 'I', 'F', '8', '9', 'a', 1, 0, 1, 0, 0x80, 0, 0, 0, 0, 0, 255, 255, 255,
         0x21, 0xF9, 4, 1, 0, 0, 0, 0, 0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 1, 0x44, 0, 0x3B,
     };
+    constexpr uint8_t animation[]{
+        'G', 'I', 'F', '8', '9', 'a', 1, 0, 1, 0, 0x80, 0, 0, 255, 0, 0, 0, 255, 0,
+        0x21, 0xF9, 4, 0, 10, 0, 0, 0, 0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 1, 0,
+        0x21, 0xF9, 4, 0, 10, 0, 0, 0, 0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x4C, 1, 0, 0x3B,
+    };
+    auto const animated = mica::StoreIcon(scratch.assets, animation);
+    scratch.originalIcon = mica::IconAssetPath(scratch.assets, animated);
+    mica::HomeImageFrames frames(scratch.assets);
+    auto const start = std::chrono::steady_clock::now();
+    constexpr auto center = (mica::HomeImageSide + 1) * (mica::HomeImageSide / 2);
+    Check(frames.Update(animated, start, true) && frames.Animated() &&
+          frames.Pixels().size() == mica::HomeImageSide * mica::HomeImageSide &&
+          frames.Pixels()[center] == 0xFFFF0000 && frames.Pixels()[0] == 0,
+          "Decode and round the first GIF frame");
+    Check(!frames.Update(animated, start + std::chrono::milliseconds(25), true) &&
+          !frames.Update(animated, start + std::chrono::milliseconds(110), false) &&
+          frames.Update(animated, start + std::chrono::milliseconds(120), true) &&
+          frames.Pixels()[center] == 0xFF00FF00, "Only visible animated images should advance after the frame delay");
+    Check(frames.Update({}, start, false) && frames.Pixels().empty(), "Switching back to Discord releases the image");
+    std::filesystem::remove(scratch.originalIcon);
+    Check(!frames.Update(animated, start, true) && frames.Pixels().empty(), "A missing asset never reuses a stale frame");
     profile.homeIcon = mica::StoreIcon(scratch.assets, gif);
     scratch.originalIcon = mica::IconAssetPath(scratch.assets, profile.homeIcon);
     mica::ExportTheme(scratch.exported, {L"Custom icon", profile}, scratch.assets);
@@ -419,6 +547,8 @@ void TestThemes()
           "A custom theme must carry its image independently of the original file");
     profile.homeIcon.asset = shared.profile.homeIcon.asset;
     Check(shared.profile == profile, "Exporting the icon must preserve the rest of the theme");
+    choices.back() = shared;
+    select(choices.back());
     mica::SaveThemes(scratch.library, renamed, {});
     Check(mica::LoadThemes(scratch.library).empty(), "Deleting the last theme must leave an empty library");
 }
@@ -439,5 +569,5 @@ int main()
     }
     catch (winrt::hresult_error const& error) { std::cerr << winrt::to_string(error.message()) << '\n'; return 1; }
     catch (std::exception const& error) { std::cerr << error.what() << '\n'; return 1; }
-    std::cout << "Native layout, Ember defaults, live palette, Discord accent, shadows, Home flame and theme library tests passed.\n";
+    std::cout << "Native rendering, Home flame, custom images, animation, theme library and startup profile tests passed.\n";
 }

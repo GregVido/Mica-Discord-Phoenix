@@ -406,11 +406,10 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         Run(mica::EnsureDiscordMonitor);
         SetEditor({});
         Run([this] {
-            Load();
+            auto const startup = mica::LoadStartupProfile(ProfilePath());
+            SetEditor(startup.profile);
             themes = mica::LoadThemes(ThemesPath());
-            for (size_t i = 0; i < themes.size(); ++i) {
-                if (themes[i].profile == CurrentProfile()) { themeSelection = static_cast<int>(i); break; }
-            }
+            themeSelection = startup.SelectedIndex(themes);
         });
         RefreshThemePicker();
         RefreshPalette();
@@ -937,7 +936,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
     fire_and_forget ChangeClient(mica::DiscordChannel channel, bool enable)
     {
         auto lifetime = shared_from_this();
-        if (configuring || (enable && !Run([this] { Save(); }))) co_return;
+        if (configuring) co_return; // Restart with the saved look, never an unfinished preview.
         configuring = true;
         setupProgress.Visibility(Visibility::Visible);
         setupProgress.IsActive(true);
@@ -978,6 +977,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         }
     }
 
+    std::filesystem::path ProfilePath() { return mica::AppData() / L"profile.json"; }
     std::filesystem::path ThemesPath() { return mica::AppData() / L"themes.json"; }
 
     void RefreshThemePicker()
@@ -989,7 +989,8 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         themePicker.SelectedIndex(themeSelection + 1);
         refreshingThemes = false;
         for (auto const& child : themeActions.Children()) child.as<Button>().IsEnabled(themeSelection >= 0);
-        themeHint.Text(themeSelection < 0 ? L"Create a theme to save the current editor to your library." : L"Save changes to update this theme in your library.");
+        themeHint.Text(themeSelection < 0 ? L"Select a theme to use it at startup, or apply your own settings."
+                                          : L"Selected themes load when Discord starts. Save changes to keep your edits.");
     }
 
     void RefreshPalette()
@@ -997,6 +998,10 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         palettePreview.Children().Clear();
         auto const profile = CurrentProfile();
         auto const match = std::ranges::find_if(mica::Presets, [&](auto const& item) { return profile.MatchesPreset(item); });
+        auto const saved = match == mica::Presets.end() && themeSelection >= 0 &&
+                           themes.at(themeSelection).profile.palette == profile.palette;
+        auto const label = saved ? hstring(themes.at(themeSelection).name) : hstring(L"Custom");
+        if (unbox_value<hstring>(preset.Items().GetAt(0)) != label) preset.Items().SetAt(0, box_value(label));
         preset.SelectedIndex(match == mica::Presets.end() ? 0 : static_cast<int>(match - mica::Presets.begin()) + 1);
         for (size_t i = 0; i < profile.palette.size(); ++i) {
             Border chip;
@@ -1009,12 +1014,38 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         }
     }
 
-    void StoreThemes(std::vector<mica::Theme> updated, int selected)
+    void ActivateTheme(int selected)
     {
+        auto const profile = selected < 0 ? mica::LoadStartupProfile(ProfilePath()).custom : themes.at(selected).profile;
+        mica::SaveProfile(ProfilePath(), profile, selected < 0 ? std::wstring_view{} : themes.at(selected).name);
+        themeSelection = selected;
+        SetEditor(profile);
+        RefreshThemePicker();
+        RefreshPalette();
+        mica::SendLiveProfile(profile);
+    }
+
+    void StoreThemes(std::vector<mica::Theme> updated, int selected, bool rename = false)
+    {
+        bool const renameActive = rename && mica::LoadStartupProfile(ProfilePath()).SelectedIndex(themes) == selected;
         mica::SaveThemes(ThemesPath(), themes, updated);
         themes = std::move(updated);
-        themeSelection = selected;
-        RefreshThemePicker();
+        if (rename) {
+            RefreshThemePicker();
+            RefreshPalette();
+            // A rename must not save or discard any uncommitted edits.
+            if (renameActive) mica::SaveProfile(ProfilePath(), themes.at(selected).profile, themes.at(selected).name);
+        } else {
+            try {
+                ActivateTheme(selected);
+            } catch (...) {
+                // The library has already changed. In particular a deleted
+                // item can no longer be indexed even if the startup write failed.
+                if (selected < 0) themeSelection = -1;
+                RefreshThemePicker();
+                throw;
+            }
+        }
     }
 
     ContentDialog Dialog(hstring const& title, hstring const& confirm)
@@ -1031,7 +1062,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
     fire_and_forget SelectTheme(int selected)
     {
         auto lifetime = shared_from_this();
-        if (selected == themeSelection || selected >= static_cast<int>(themes.size())) co_return;
+        if (selected < -1 || selected == themeSelection || selected >= static_cast<int>(themes.size())) co_return;
         try {
             if (themeSelection >= 0 && CurrentProfile() != themes.at(themeSelection).profile) {
                 auto dialog = Dialog(L"Switch themes?", L"Discard edits");
@@ -1040,13 +1071,9 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
                 if (closed) co_return;
                 if (choice != ContentDialogResult::Primary) { RefreshThemePicker(); co_return; }
             }
-            themeSelection = selected;
-            if (selected >= 0) SetEditor(themes.at(selected).profile);
-            else Load();
-            RefreshThemePicker();
-            QueueLive();
-        } catch (hresult_error const& error) { SetStatus(error.message(), InfoBarSeverity::Error); }
-        catch (std::exception const& error) { SetStatus(to_hstring(error.what()), InfoBarSeverity::Error); }
+            ActivateTheme(selected);
+        } catch (hresult_error const& error) { RefreshThemePicker(); SetStatus(error.message(), InfoBarSeverity::Error); }
+        catch (std::exception const& error) { RefreshThemePicker(); SetStatus(to_hstring(error.what()), InfoBarSeverity::Error); }
     }
 
     fire_and_forget NameTheme(bool rename)
@@ -1073,7 +1100,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
                 auto updated = themes;
                 if (rename) {
                     updated.at(selected).name = std::move(value);
-                    StoreThemes(std::move(updated), selected);
+                    StoreThemes(std::move(updated), selected, true);
                 } else {
                     updated.push_back({std::move(value), CurrentProfile()});
                     auto const index = static_cast<int>(updated.size()) - 1;
@@ -1100,7 +1127,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         if (selected < 0) co_return;
         try {
             auto dialog = Dialog(L"Delete theme?", L"Delete");
-            dialog.Content(Text(L"Remove “" + themes.at(selected).name + L"” from your library?"));
+            dialog.Content(Text(L"Remove “" + themes.at(selected).name + L"” and return to your last custom settings?"));
             auto const result = co_await dialog.ShowAsync();
             if (closed || result != ContentDialogResult::Primary) co_return;
             Run([this, selected] {
@@ -1126,8 +1153,6 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
             updated.push_back(theme);
             auto const index = static_cast<int>(updated.size()) - 1;
             StoreThemes(std::move(updated), index);
-            SetEditor(theme.profile);
-            QueueLive();
             SetStatus(L"Theme imported into your library.", InfoBarSeverity::Success);
         });
     }
@@ -1250,11 +1275,6 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         QueueLive();
     }
 
-    void Load()
-    {
-        SetEditor(mica::LoadProfile(mica::AppData() / L"profile.json"));
-    }
-
     mica::FrameStyle CurrentFrame() const
     {
         return {static_cast<mica::BorderMode>(std::max(0, borderMode.SelectedIndex())),
@@ -1355,7 +1375,13 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
     void Save()
     {
         auto const profile = CurrentProfile();
-        mica::SaveProfile(mica::AppData() / L"profile.json", profile);
+        auto const named = themeSelection >= 0 && themes.at(themeSelection).profile == profile;
+        mica::SaveProfile(ProfilePath(), profile, named ? themes.at(themeSelection).name : std::wstring_view{});
+        if (!named && themeSelection >= 0) {
+            themeSelection = -1;
+            RefreshThemePicker();
+            RefreshPalette();
+        }
         mica::SendLiveProfile(profile);
     }
 

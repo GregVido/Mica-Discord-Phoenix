@@ -74,7 +74,7 @@ All four screenshots use Acrylic on the same desktop. Select an image to see it 
 2. Use **Windows 11 x64 (22H2 or later)** and the native Discord Phoenix client in the default dark theme. The native renderer needs no WinDbg, CDB or Python installation.
 3. Open **Mica Discord Phoenix Settings** and go to **Installations**. Select **Install effects** for a detected client. Discord, Canary, PTB, and Development can be configured individually when installed on the PC.
 4. Mica closes the selected client if it is running, starts the monitor, and opens Discord through its official launcher. The status shows when effects are active. On Stable the app uses %LOCALAPPDATA%\Discord\Discord.exe when present.
-5. To change the look, open **Themes**. Click **Apply to Discord** to save it across your managed clients. To undo the integration for one client, choose **Remove effects** on its installation card.
+5. In **Themes**, select a saved theme to use it now and whenever Discord starts, including at Windows sign-in. Use **Apply to Discord** to keep a custom look. To undo the integration for one client, choose **Remove effects** on its installation card.
 
 The monitor follows updates to registered clients. Effects are applied in memory, and each client keeps its original executable and files. If Mica attaches to a window late, use **Restart with effects** to initialize its native backdrop. **Settings** includes optional Windows sign-in and shortcut controls.
 
@@ -84,12 +84,12 @@ For a registered client, switching from Electron back to Phoenix in Discord’s 
 
 - Under **Themes → Backdrop and palette**, use **Discord accent** to recolor blue buttons, banners and highlights in Phoenix. Buttons darken on hover. The slider scales the original opacity, so highlights stay subtler than buttons. The reset arrow restores Discord blue (`#5865F2`) at 100%. Older themes keep the original blue. Text, links and images keep their own colors.
 - Under **Themes → Surface colors and opacity → Shadows**, pick a color for the fades above the message box and account panel and at the edge of the chat title. Raise the opacity to preview the effect. All presets and older themes start at 0% to keep the gaps between panels clear. This setting leaves the Windows desktop shadow unchanged.
-- **New theme** saves the current editor under a name. Choose a saved theme to load it, then use **Save changes**, **Rename**, or **Delete** to manage it.
+- **New theme** saves the current editor under a name. Choosing a theme in **Theme library** makes it the startup theme for all managed clients. Use **Save changes** to update that theme after adjusting its preview. **Rename** keeps it selected. **Delete** returns to the last custom settings.
 - **Export** writes the displayed theme to a JSON file. **Import** adds a shared theme or an older Mica profile to your library. If a name already exists, the imported theme gets a numbered suffix.
-- **Discord Home icon** lets you keep the original logo, use the built-in animated flame, or pick an image. On supported Phoenix builds, Mica draws the flame in the server rail itself. It follows the Home button as you scroll and move the window. Mica leaves the original button alone when it can't identify the rail safely.
+- **Discord Home icon** lets you keep the original logo, use the built-in animated flame, or pick an image. On supported Phoenix builds, the flame, photos and GIFs are drawn directly in the server rail. They follow Home when you move the window or scroll past unread messages. Mica leaves the original button alone when it can't identify the rail safely.
 - **Animated flame** uses your palette’s accent. Mica requests up to ten additional redraws per second while Home is visible, which can increase CPU and GPU use. It pauses these requests when the button is covered, Discord is minimized, or Windows animation effects are disabled.
-- **Custom images** support PNG, JPG, BMP and animated GIF files up to 2 MB. Theme exports include the image. Custom images and Window effects only mode use a separate overlay that hides during window movement and server-rail interaction.
-- **Apply to Discord** saves the theme for future launches. The library stores your saved themes separately from the active look.
+- **Custom images** support PNG, JPG, BMP and animated GIF files up to 2 MB. The image is included in theme exports. Still images need no animation timer. Only the **Window effects only** compatibility mode uses a separate window for the icon.
+- **Apply to Discord** saves an edited look as your custom settings without overwriting a named theme. Choose **Current editor** to return to those settings. Unsaved slider and color previews stay temporary.
 
 ## Discord compatibility
 

@@ -13,7 +13,7 @@
   <p><a href="https://github.com/GregVido/Mica-Discord-Phoenix/actions/workflows/release.yml"><img src="https://github.com/GregVido/Mica-Discord-Phoenix/actions/workflows/release.yml/badge.svg" alt="Windows build and release status"></a></p>
 </div>
 
-![Ember on Windows 11. The same Discord window cycles through Acrylic, Mica and Mica Alt over a red and turquoise wallpaper.](assets/backdrops-animated.gif)
+![Acrylic, Mica and Mica Alt on Windows 11. A sliding comparison shows how each backdrop changes the same Discord window with the Ember theme.](assets/ember-backdrops-5dd4ebab.gif)
 
 <p align="center">
   Compare full-size screenshots &nbsp;·&nbsp;
@@ -24,7 +24,9 @@
 
 <details>
   <summary>See the theme editor</summary>
-  <p align="center"><img src="assets/app-preview.jpg" width="900" alt="The Themes page with Ember and Acrylic selected, the Discord accent color and opacity slider, and Windows frame controls"></p>
+  <p align="center">
+    <a href="assets/theme-editor-a43e16e0.png"><img src="assets/theme-editor-a43e16e0.png" width="900" alt="The theme editor with Ember and Acrylic selected, showing the Discord accent, opacity, window frame and animated Home icon settings"></a>
+  </p>
 </details>
 
 ## Theme gallery

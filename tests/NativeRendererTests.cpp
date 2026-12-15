@@ -1,6 +1,7 @@
 #include "../app/PhoenixLayout.h"
 #include "../app/PhoenixScene.h"
 #include "../app/HomeIcon.h"
+#include "../app/WindowRepaint.h"
 
 #include <windows.h>
 #include <winrt/base.h>
@@ -16,6 +17,41 @@ namespace {
 void Check(bool result, char const* message)
 {
     if (!result) throw std::runtime_error(message);
+}
+
+void TestAnimationRepaint()
+{
+    WNDCLASSW type{};
+    type.hInstance = GetModuleHandleW(nullptr);
+    type.lpszClassName = L"MicaDiscordPhoenix.RepaintTest";
+    type.lpfnWndProc = [](HWND window, UINT message, WPARAM w, LPARAM l) -> LRESULT {
+        if (message == WM_SIZE || message == WM_ERASEBKGND) SetWindowLongPtrW(window, GWLP_USERDATA, 1);
+        return DefWindowProcW(window, message, w, l);
+    };
+    Check(RegisterClassW(&type) != 0, "Register the repaint test window");
+    auto window = CreateWindowW(type.lpszClassName, L"", WS_POPUP, 0, 0, 640, 480,
+                                nullptr, nullptr, type.hInstance, nullptr);
+    Check(window != nullptr, "Create a hidden repaint test window");
+    SetWindowLongPtrW(window, GWLP_USERDATA, 0); // Ignore initial layout.
+    bool requested = true;
+    using mica::PaintRequest;
+    for (auto paint : {PaintRequest::Frame, PaintRequest::Animation, PaintRequest::Preview}) {
+        bool const complete = mica::RequestRepaint(window, paint, true);
+        Check(complete == (paint == PaintRequest::Frame), "An open popup defers cache resets, including live previews");
+        // A hidden window can suppress WM_PAINT. The frame request must still be queued.
+        MSG msg{};
+        if (!PeekMessageW(&msg, window, mica::GpuiForceFrame, mica::GpuiForceFrame, PM_REMOVE)) requested = false;
+        for (UINT message : {WM_SIZE, WM_ERASEBKGND}) {
+            while (PeekMessageW(&msg, window, message, message, PM_REMOVE)) DispatchMessageW(&msg);
+        }
+        GetUpdateRect(window, nullptr, TRUE); // Deliver any pending background erase.
+        ValidateRect(window, nullptr);
+    }
+    bool const disturbed = GetWindowLongPtrW(window, GWLP_USERDATA) != 0;
+    DestroyWindow(window);
+    UnregisterClassW(type.lpszClassName, type.hInstance);
+    Check(requested, "Each repaint must request a frame");
+    Check(!disturbed, "A popup must prevent resizes and background erasure");
 }
 
 void TestRelocatedSignatures()
@@ -49,6 +85,42 @@ void TestPalette()
     Check(copy[0].color.saturation == 1 && copy[0].color.alpha == 0.35f, "Window tint and opacity must change");
     Check(copy[1].color.alpha == 1 && copy[1].color.lightness == 0.14f, "Foreground must be untouched");
     Check(mica::TintScene(scene, profile, 1, true) && scene[0].color.alpha == 1, "HDR protection must preserve opaque window base");
+}
+
+void TestMenusAndServerHover()
+{
+    auto const quad = [](mica::SceneRect bounds, uint32_t order, float lightness = .165f) {
+        mica::SceneQuad q{};
+        q.bounds = q.clip = bounds;
+        q.order = order;
+        q.color = {.66f, .07f, lightness, 1};
+        return q;
+    };
+    auto const root = quad({0, 0, 1218, 672}, 1);
+    auto const sidebar = quad({72, 32, 220, 640}, 1);
+    mica::Profile profile;
+    profile.palette[mica::Controls] = {0x00FF00, 40};
+    bool popup = true;
+    std::array normal{root, sidebar};
+    Check(mica::TintScene(normal, profile, 1, false, &popup) && !popup,
+          "A normal sidebar must not count as a floating menu");
+    for (auto panel : {quad({36, 88, 224, 577}, 2), quad({485, 407, 230, 228}, 3),
+                       quad({68, 139, 106, 36}, 2, .155f)}) {
+        for (float alpha : {1.f, .1f}) {
+            std::array scene{root, sidebar, panel};
+            auto& color = scene.back().color;
+            color.alpha = alpha;
+            popup = false;
+            Check(mica::TintScene(scene, profile, 1, false, &popup) && popup &&
+                  color.hue == 1.f / 3 && color.saturation == 1 && color.lightness == .5f && color.alpha == alpha,
+                  "Server and composer menus and tooltips must keep their native fade with the chosen control color");
+        }
+    }
+    std::array hover{root, sidebar, quad({16, 128, 40, 40}, 2)};
+    hover.back().color.alpha = .1f;
+    Check(mica::TintScene(hover, profile, 1, false, &popup) && !popup &&
+          std::abs(hover.back().color.alpha - .04f) < .00001f,
+          "A server hover must scale the control opacity without opening a popup");
 }
 
 void TestDiscordAccent()
@@ -559,8 +631,10 @@ int main()
 {
     try {
         winrt::init_apartment();
+        TestAnimationRepaint();
         TestRelocatedSignatures();
         TestPalette();
+        TestMenusAndServerHover();
         TestDiscordAccent();
         TestShadows();
         TestChatAndProfile();
@@ -569,5 +643,5 @@ int main()
     }
     catch (winrt::hresult_error const& error) { std::cerr << winrt::to_string(error.message()) << '\n'; return 1; }
     catch (std::exception const& error) { std::cerr << error.what() << '\n'; return 1; }
-    std::cout << "Native rendering, Home flame, custom images, animation, theme library and startup profile tests passed.\n";
+    std::cout << "Native rendering, menus, server hover, Home images, animation, theme library and startup profile tests passed.\n";
 }

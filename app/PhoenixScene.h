@@ -38,7 +38,8 @@ static_assert(sizeof(SceneQuad) == 0xA0 && offsetof(SceneQuad, color) == 0x30);
 static_assert(offsetof(SceneQuad, stops) == 0x44 && offsetof(SceneQuad, borderColor) == 0x70);
 static_assert(offsetof(SceneQuad, corners) == 0x80);
 
-bool TintScene(std::span<SceneQuad> quads, Profile const& profile, float scale, bool opaque);
+bool TintScene(std::span<SceneQuad> quads, Profile const& profile, float scale, bool opaque,
+               bool* popupVisible = nullptr);
 std::optional<SceneRect> PaintHomeFlame(std::span<SceneQuad> quads, Profile const& profile, float phase);
 std::optional<SceneRect> PaintHomeImage(std::vector<SceneQuad>& quads, Profile const& profile,
                                         std::span<uint32_t const> pixels);

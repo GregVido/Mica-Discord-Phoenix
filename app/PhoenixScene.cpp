@@ -343,7 +343,8 @@ void DrawFlame(std::span<SceneQuad> parts, HomeSlot const& slot, uint32_t order,
 
 }
 
-bool TintScene(std::span<SceneQuad> quads, Profile const& profile, float scale, bool opaque)
+bool TintScene(std::span<SceneQuad> quads, Profile const& profile, float scale, bool opaque,
+               bool* popupVisible)
 {
     if (quads.empty()) return false;
     auto const size = quads.front().bounds;
@@ -379,7 +380,7 @@ bool TintScene(std::span<SceneQuad> quads, Profile const& profile, float scale, 
     auto const fullProfile = FindFullProfile(quads, details, size, scale);
     bool const tintAccent = profile.palette[DiscordAccent] != DefaultDiscordAccent;
     bool const keepAccentColor = profile.palette[DiscordAccent].rgb == DefaultDiscordAccent.rgb;
-    bool chatScrim{};
+    bool chatScrim{}, popup{};
     unsigned roots = 0;
     for (size_t i = 0; i < quads.size(); ++i) {
         auto& quad = quads[i];
@@ -395,10 +396,28 @@ bool TintScene(std::span<SceneQuad> quads, Profile const& profile, float scale, 
         }
         if (!Root(quad, size)) {
             if (SameBounds(quad.bounds, size)) continue; // Keep full-window overlays at their native opacity.
+            auto const& bounds = quad.bounds;
+            // Menus and server tooltips are drawn over the normal panels.
+            // A tall menu can have the same dimensions as the channel list.
+            // Preserve its native fade, including the first frame of a hover.
+            bool const floating = quad.order > quads.front().order;
+            bool const tooltip = bounds.width >= 32 * scale && std::abs(bounds.x - (rail - 4 * scale)) <= 3 * scale &&
+                                 bounds.height >= 24 * scale && bounds.height <= 96 * scale;
+            bool const menu = bounds.width >= 120 * scale && bounds.width <= 480 * scale &&
+                              bounds.height >= 38 * scale && quad.color.lightness >= .16f &&
+                              quad.color.lightness < .18f;
+            if (floating && (menu || tooltip)) {
+                popup = true;
+                auto const opacity = quad.color.alpha;
+                quad.color = colors[Controls];
+                quad.color.alpha = opacity;
+                continue;
+            }
             auto const area = Classify(quad.bounds, size, rail, navigation, title, scale);
             if (area == AreaCount) continue;
             auto color = colors[area];
-            auto const& bounds = quad.bounds;
+            if (area == Controls && bounds.x + bounds.width <= rail && bounds.height <= 56 * scale)
+                color.alpha *= quad.color.alpha;
             if (area == Chat && profile.protectChatText && quad.order == quads[0].order &&
                 std::abs(bounds.x - navigation) <= 5 * scale && bounds.y <= title + 58 * scale &&
                 bounds.height >= size.height * .55f) {
@@ -416,6 +435,7 @@ bool TintScene(std::span<SceneQuad> quads, Profile const& profile, float scale, 
             quad.color = roots++ == 0 ? base : duplicate;
         }
     }
+    if (popupVisible) *popupVisible = popup;
     return true;
 }
 

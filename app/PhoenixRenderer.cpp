@@ -3,6 +3,7 @@
 #include "Launcher.h"
 #include "PhoenixLayout.h"
 #include "PhoenixScene.h"
+#include "WindowRepaint.h"
 
 #include <windows.h>
 #include <dcomp.h>
@@ -11,6 +12,7 @@
 #include <winrt/base.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
@@ -30,7 +32,6 @@ using Clock = std::chrono::steady_clock;
 
 constexpr uint32_t CompositionHwnd = 0x10;
 constexpr uint32_t CompositionTopmost = 0x18;
-constexpr UINT GpuiForceFrame = WM_USER + 5;
 
 template <typename T>
 bool Read(HANDLE process, uintptr_t address, T& result)
@@ -177,15 +178,17 @@ bool SetFrameStyle(HWND window, FrameStyle const& frame)
 class WindowEffects {
 public:
     struct Result { HWND window; Backdrop backdrop; bool success; bool appearanceAccepted; };
+    void SetPopupVisible(bool visible) { popupVisible = visible; }
+    bool TakeDeferredPreview() { return previewDeferred.exchange(false); }
 
-    void Submit(HWND window, std::optional<Backdrop> backdrop, bool repaint, std::optional<FrameStyle> frame = {})
+    void Submit(HWND window, std::optional<Backdrop> backdrop, PaintRequest repaint, std::optional<FrameStyle> frame = {})
     {
         {
             std::scoped_lock lock(mutex);
             if (!pending || pending->window != window) pending = Work{window};
             if (backdrop) pending->backdrop = backdrop;
             if (frame) pending->frame = frame;
-            pending->repaint |= repaint;
+            pending->repaint = std::max(pending->repaint, repaint);
         }
         ready.notify_one();
     }
@@ -207,7 +210,7 @@ private:
         HWND window;
         std::optional<Backdrop> backdrop;
         std::optional<FrameStyle> frame;
-        bool repaint{};
+        PaintRequest repaint{};
     };
 
     void Run(std::stop_token stop)
@@ -234,19 +237,8 @@ private:
                 }
             }
             auto const frameRejected = job.frame && !SetFrameStyle(job.window, *job.frame);
-            if (job.repaint) {
-                // GPUI caches rendered tiles across paints. Reallocate its client rendering
-                // surface, then restore the true client size without moving the HWND.
-                RECT client{};
-                if (!IsIconic(job.window) && GetClientRect(job.window, &client) &&
-                    client.right > 1 && client.bottom > 1 && client.right <= USHRT_MAX && client.bottom <= USHRT_MAX) {
-                    auto const sizeState = IsZoomed(job.window) ? SIZE_MAXIMIZED : SIZE_RESTORED;
-                    PostMessageW(job.window, WM_SIZE, sizeState, MAKELPARAM(client.right - 1, client.bottom));
-                    PostMessageW(job.window, WM_SIZE, sizeState, MAKELPARAM(client.right, client.bottom));
-                }
-                PostMessageW(job.window, GpuiForceFrame, 0, 0);
-                RedrawWindow(job.window, nullptr, nullptr, RDW_INVALIDATE | RDW_INTERNALPAINT);
-            }
+            if (!RequestRepaint(job.window, job.repaint, popupVisible) && job.repaint == PaintRequest::Preview)
+                previewDeferred = true;
             if (finished || frameRejected) {
                 lock.lock();
                 if (finished) result = finished;
@@ -259,6 +251,8 @@ private:
     std::condition_variable_any ready;
     std::optional<Work> pending;
     std::optional<Result> result;
+    std::atomic_bool popupVisible{};
+    std::atomic_bool previewDeferred{};
     HWND frameError{};
     std::jthread thread{[this](std::stop_token stop) { Run(stop); }};
 };
@@ -578,6 +572,8 @@ private:
             (IsWindowVisible(window) && (colored || (!initializing && !IsWindowVisible(candidate))))) return false;
         window = candidate;
         homeTile.reset();
+        popupVisible = refreshPending = false;
+        effects.SetPopupVisible(false);
         renderer = 0;
         requested.reset();
         requestedFrame.reset();
@@ -647,7 +643,8 @@ private:
         modified = original;
         restored.resize(list.length);
         auto const scale = std::max(GetDpiForWindow(window), 96u) / 96.0f;
-        if (!TintScene(modified, profile, scale, !translucent || !lowerHidden)) return;
+        if (!TintScene(modified, profile, scale, !translucent || !lowerHidden, &popupVisible)) return;
+        effects.SetPopupVisible(popupVisible);
         auto const now = Clock::now();
         auto const elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - started);
         auto const phase = animateHome ? static_cast<float>(elapsed.count() % 1920) / 1920.f : 0.f;
@@ -741,16 +738,15 @@ private:
             animateHome = enabled != FALSE;
             nextMotionCheck = now + 2s;
         }
-        // Even a continuously updating chat can reuse a cached server rail.
-        // Only suspend the timer when hidden or during a live window drag.
-        if (!animateHome || !IsWindowVisible(window) || IsIconic(window)) return;
-        GUITHREADINFO gui{sizeof(gui)};
-        if (GetGUIThreadInfo(GetWindowThreadProcessId(window, nullptr), &gui) && (gui.flags & GUI_INMOVESIZE)) return;
+        // Let Discord own the frame during interactions. Native paints still
+        // draw the flame, but the timer must not dismiss a popup or tooltip.
+        if (!animateHome || !IsWindowVisible(window) || IsIconic(window) || popupVisible ||
+            !CanRefreshTiles(window)) return;
         POINT center{static_cast<LONG>(homeTile->x + homeTile->width * .5f),
                      static_cast<LONG>(homeTile->y + homeTile->height * .5f)};
         if (!ClientToScreen(window, &center) || GetAncestor(WindowFromPoint(center), GA_ROOT) != window) return;
         if (custom && !homeImage.Update(profile.homeIcon, now, true)) return;
-        effects.Submit(window, std::nullopt, true);
+        effects.Submit(window, std::nullopt, PaintRequest::Animation);
     }
 
     void Refresh()
@@ -766,7 +762,7 @@ private:
             profile = *change;
             if (redraw) {
                 ++profileRevision;
-                if (IsWindow(window)) effects.Submit(window, std::nullopt, true);
+                refreshPending = true;
             }
         }
         RecoverHandoff(now);
@@ -780,7 +776,7 @@ private:
             EnumWindows(FindWindowForPid, reinterpret_cast<LPARAM>(&visible));
             if (visible.window && !IsIconic(visible.window)) {
                 RefreshWindowThread(visible.window);
-                effects.Submit(visible.window, std::nullopt, true);
+                effects.Submit(visible.window, std::nullopt, PaintRequest::Frame);
                 ++startupPaints;
             }
             nextStartupPaint = now + 650ms;
@@ -791,11 +787,16 @@ private:
         // Decode only outside the frame pass. Static pictures need no timer.
         bool const loaded = homeImage.Update(profile.homeIcon, now, false);
         if (!IsWindow(window)) return;
-        if (loaded) effects.Submit(window, std::nullopt, true);
-        RefreshHome(now);
+        refreshPending = effects.TakeDeferredPreview() || loaded || refreshPending;
+        if (refreshPending && !popupVisible && !IsIconic(window) && CanRefreshTiles(window)) {
+            effects.Submit(window, std::nullopt, PaintRequest::Preview);
+            refreshPending = false;
+        } else {
+            RefreshHome(now);
+        }
         if (requestedFrame != profile.frame) {
             requestedFrame = profile.frame;
-            effects.Submit(window, std::nullopt, false, profile.frame);
+            effects.Submit(window, std::nullopt, PaintRequest::None, profile.frame);
         }
         if (!colored) return;
 
@@ -817,7 +818,7 @@ private:
         }
         if (translucent && lowerHidden && !backdropFailed && requested != backdrop) {
             requested = backdrop;
-            effects.Submit(window, backdrop, false, framed ? std::nullopt : std::optional{profile.frame});
+            effects.Submit(window, backdrop, PaintRequest::None, framed ? std::nullopt : std::optional{profile.frame});
         }
         bool const paletteApplied = renderedRevision != announcedRevision;
         if (paletteApplied && (desiredSolid != startedSolid || profile.hdr != startProfile.hdr)) {
@@ -863,6 +864,7 @@ private:
     std::optional<SceneRect> homeTile;
     Clock::time_point nextHome{}, nextMotionCheck{};
     bool animateHome{true};
+    bool popupVisible{}, refreshPending{};
     bool backgroundAccepted{true};
     bool initialBreak{true}, translucent{}, lowerHidden{}, hdrProtected{}, colored{}, framed{}, reported{}, backdropFailed{};
     unsigned startupPaints{};

@@ -60,6 +60,7 @@
     <ClInclude Include="PhoenixScene.h" />
     <ClInclude Include="Updates.h" />
     <ClInclude Include="Version.h" />
+    <ClInclude Include="WindowRepaint.h" />
     <ResourceCompile Include="App.rc" />
     <RuntimeContent Include="..\assets\logo.png" />
     <RuntimeContent Include="..\assets\logo-flame.png" />

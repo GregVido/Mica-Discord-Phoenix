@@ -118,6 +118,13 @@ JsonObject ReadDocument(std::filesystem::path const& path, size_t maxBytes = 102
 Profile DecodeProfile(JsonObject const& document)
 {
     Profile profile;
+    // Missing fields in older saved looks must keep the original palette.
+    // Only a new profile starts with Ember.
+    profile.palette = {{
+        {0x17131B, 28}, {0x211923, 48}, {0x1D1620, 46}, {0x211923, 48}, {0x241B26, 52},
+        {0x211923, 60}, {0x302435, 80}, {0x2C2231, 76}, {0x382A3B, 88}, {0x302332, 92},
+        DefaultDiscordAccent,
+    }};
     auto const material = document.GetNamedString(L"backdrop", L"acrylic");
     auto const hdr = document.GetNamedString(L"hdr", L"auto");
     profile.keepBackdropInBackground = document.GetNamedBoolean(L"keepBackdropInBackground", false);

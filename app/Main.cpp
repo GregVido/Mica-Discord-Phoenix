@@ -46,32 +46,10 @@ constexpr std::array Materials{ mica::Material::Acrylic, mica::Material::Mica, m
 constexpr std::array MaterialLabels{ L"Acrylic", L"Mica", L"Mica Alt", L"Solid" };
 constexpr std::array HdrOptions{ mica::HdrPolicy::Automatic, mica::HdrPolicy::Solid, mica::HdrPolicy::Experimental };
 
-struct SurfaceStyle {
-    wchar_t const* color;
-    int opacity;
-};
-
 constexpr std::array<wchar_t const*, mica::AreaCount> SurfaceLabels{
     L"Window base", L"Title bar and header", L"Server rail", L"Channels and DMs", L"Main content",
     L"Members list", L"Message composer", L"Account and voice controls", L"Cards and controls", L"Profile card background",
     L"Discord accent",
-};
-
-struct Preset {
-    wchar_t const* name;
-    uint32_t flame;
-    SurfaceStyle styles[mica::AreaCount];
-};
-
-constexpr Preset Presets[]{
-    {L"Graphite", 0xA6B2C7, {{L"#14171D",32},{L"#1C2028",55},{L"#171B22",52},{L"#20242B",56},{L"#22262F",58},
-                   {L"#20252F",64},{L"#2B313D",82},{L"#29313A",76},{L"#343B48",88},{L"#242A35",92},{L"#526584",100}}},
-    {L"Ember", 0xFF985A, {{L"#1B1319",34},{L"#3B2326",61},{L"#352026",57},{L"#302024",59},{L"#321D24",58},
-                {L"#35232A",64},{L"#4A2B31",85},{L"#43262D",79},{L"#513338",88},{L"#3B252C",92},{L"#BB481C",100}}},
-    {L"Glacier", 0x75C6FF, {{L"#111C2A",28},{L"#20364C",55},{L"#162B40",50},{L"#1B3046",54},{L"#162941",50},
-                  {L"#223A52",61},{L"#233B56",80},{L"#22354D",75},{L"#2C4664",85},{L"#22354D",92},{L"#126EA5",100}}},
-    {L"High contrast", 0xFFF19A, {{L"#101117",60},{L"#161921",79},{L"#13161E",79},{L"#171922",83},{L"#181A22",86},
-                        {L"#181B25",88},{L"#222631",94},{L"#212530",93},{L"#272D3A",96},{L"#181B25",100},{L"#745611",100}}},
 };
 
 TextBlock Text(std::wstring_view value, double size = 14)
@@ -425,7 +403,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         window.Content(frame);
         mica::motion::Embers(particles, animate);
         Run(mica::EnsureDiscordMonitor);
-        LoadDefaults();
+        SetEditor({});
         Run([this] {
             Load();
             themes = mica::LoadThemes(ThemesPath());
@@ -449,15 +427,8 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         preset.SelectionChanged([this](auto const&, auto const&) {
             auto const selected = preset.SelectedIndex();
             if (selected < 1) return;
-            for (size_t i = 0; i < rows.size(); ++i) {
-                auto const style = Presets[selected - 1].styles[i];
-                SetStyle(i, style.color, style.opacity);
-            }
-            auto icon = homeIcon;
-            icon.mode = mica::HomeIconMode::Flame;
-            icon.rgb = Presets[selected - 1].flame;
-            SetHomeIcon(icon);
-            QueueLive();
+            auto const& item = mica::Presets.at(selected - 1);
+            if (!CurrentProfile().MatchesPreset(item)) ApplyPreset(item);
         });
         sessionTimer = window.DispatcherQueue().CreateTimer();
         sessionTimer.Interval(1050ms);
@@ -680,7 +651,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         Automation::AutomationProperties::SetHelpText(hdr, L"Transparency on HDR is experimental.");
         preset.Header(box_value(L"Palette preset"));
         preset.Items().Append(box_value(L"Custom"));
-        for (auto const& item : Presets) preset.Items().Append(box_value(item.name));
+        for (auto const& item : mica::Presets) preset.Items().Append(box_value(item.name));
         preset.SelectedIndex(0);
         options.Children().Append(preset);
         options.Children().Append(hdr);
@@ -702,7 +673,10 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         for (size_t i = 0; i < rows.size(); ++i) {
             if (i != mica::DiscordAccent) palette.Children().Append(BuildRow(i));
         }
-        auto reset = IconAction(L"\uE72C", L"Reset palette", [this] { LoadDefaultPalette(); }, true);
+        auto reset = IconAction(L"\uE72C", L"Reset palette", [this] {
+            protectChatText.IsOn(mica::Profile{}.protectChatText);
+            ApplyPreset(mica::Ember);
+        }, true);
         reset.Margin({0, 9, 0, 0});
         palette.Children().Append(reset);
         Expander surfaces;
@@ -1021,6 +995,8 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
     {
         palettePreview.Children().Clear();
         auto const profile = CurrentProfile();
+        auto const match = std::ranges::find_if(mica::Presets, [&](auto const& item) { return profile.MatchesPreset(item); });
+        preset.SelectedIndex(match == mica::Presets.end() ? 0 : static_cast<int>(match - mica::Presets.begin()) + 1);
         for (size_t i = 0; i < profile.palette.size(); ++i) {
             Border chip;
             chip.Width(24);
@@ -1220,7 +1196,6 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
             actions.Children().Append(controls.swatch);
             actions.Children().Append(IconAction(L"\uE72C", L"Restore Discord blue and original opacity", [this] {
                 constexpr auto original = mica::DefaultDiscordAccent;
-                preset.SelectedIndex(0);
                 SetStyle(mica::DiscordAccent, mica::FormatRgb(original.rgb), original.opacity);
             }));
             Grid::SetColumn(actions, 1);
@@ -1257,24 +1232,17 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         SetPercentage(i, opacity);
     }
 
-    void LoadDefaults()
+    void ApplyPreset(mica::PalettePreset const& item)
     {
-        materials.SelectedIndex(0);
-        hdr.SelectedIndex(0);
-        LoadDefaultPalette();
-        SetFrameEditor({});
-        SetHomeIcon({});
-    }
-
-    void LoadDefaultPalette()
-    {
-        preset.SelectedIndex(0);
-        constexpr mica::Profile defaults;
-        protectChatText.IsOn(defaults.protectChatText);
         for (size_t i = 0; i < rows.size(); ++i) {
-            auto const style = defaults.palette[i];
+            auto const style = item.palette[i];
             SetStyle(i, mica::FormatRgb(style.rgb), style.opacity);
         }
+        auto icon = homeIcon;
+        icon.mode = mica::HomeIconMode::Flame;
+        icon.rgb = item.flame;
+        SetHomeIcon(icon);
+        QueueLive();
     }
 
     void Load()
@@ -1339,7 +1307,6 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
 
     void SetEditor(mica::Profile const& profile)
     {
-        preset.SelectedIndex(0);
         for (size_t i = 0; i < Materials.size(); ++i) {
             if (profile.material == Materials[i]) materials.SelectedIndex(static_cast<int>(i));
         }

@@ -33,6 +33,35 @@ struct PaletteEntry {
 
 inline constexpr PaletteEntry DefaultDiscordAccent{0x5865F2, 100};
 
+struct PalettePreset {
+    wchar_t const* name;
+    uint32_t flame;
+    std::array<PaletteEntry, AreaCount> palette;
+};
+
+inline constexpr PalettePreset Ember{
+    L"Ember", 0xFF985A, {{
+        {0x1B1319, 34}, {0x3B2326, 61}, {0x352026, 57}, {0x302024, 59}, {0x321D24, 58},
+        {0x35232A, 64}, {0x4A2B31, 85}, {0x43262D, 79}, {0x513338, 88}, {0x3B252C, 92}, {0xBB481C, 100},
+    }},
+};
+
+inline constexpr std::array Presets{
+    Ember,
+    PalettePreset{L"Graphite", 0xA6B2C7, {{
+        {0x14171D, 32}, {0x1C2028, 55}, {0x171B22, 52}, {0x20242B, 56}, {0x22262F, 58},
+        {0x20252F, 64}, {0x2B313D, 82}, {0x29313A, 76}, {0x343B48, 88}, {0x242A35, 92}, {0x526584, 100},
+    }}},
+    PalettePreset{L"Glacier", 0x75C6FF, {{
+        {0x111C2A, 28}, {0x20364C, 55}, {0x162B40, 50}, {0x1B3046, 54}, {0x162941, 50},
+        {0x223A52, 61}, {0x233B56, 80}, {0x22354D, 75}, {0x2C4664, 85}, {0x22354D, 92}, {0x126EA5, 100},
+    }}},
+    PalettePreset{L"High contrast", 0xFFF19A, {{
+        {0x101117, 60}, {0x161921, 79}, {0x13161E, 79}, {0x171922, 83}, {0x181A22, 86},
+        {0x181B25, 88}, {0x222631, 94}, {0x212530, 93}, {0x272D3A, 96}, {0x181B25, 100}, {0x745611, 100},
+    }}},
+};
+
 struct HomeIconStyle {
     HomeIconMode mode{HomeIconMode::Discord};
     uint32_t rgb{0xFF985A};
@@ -45,13 +74,13 @@ struct Profile {
     HdrPolicy hdr{HdrPolicy::Automatic};
     bool keepBackdropInBackground{};
     bool protectChatText{true};
-    std::array<PaletteEntry, AreaCount> palette{{
-        {0x17131B, 28}, {0x211923, 48}, {0x1D1620, 46}, {0x211923, 48}, {0x241B26, 52},
-        {0x211923, 60}, {0x302435, 80}, {0x2C2231, 76}, {0x382A3B, 88}, {0x302332, 92},
-        DefaultDiscordAccent,
-    }};
+    std::array<PaletteEntry, AreaCount> palette = Ember.palette;
     FrameStyle frame;
-    HomeIconStyle homeIcon;
+    HomeIconStyle homeIcon{HomeIconMode::Flame, Ember.flame};
+    constexpr bool MatchesPreset(PalettePreset const& preset) const
+    {
+        return palette == preset.palette && homeIcon.mode == HomeIconMode::Flame && homeIcon.rgb == preset.flame;
+    }
     bool operator==(Profile const&) const = default;
 };
 

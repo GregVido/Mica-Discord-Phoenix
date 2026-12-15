@@ -3,31 +3,68 @@
 
   <h1>Mica Discord Phoenix</h1>
 
-  <p>Windows 11 backdrops, a shareable theme library, and live Discord controls.</p>
+  <p>Give Discord Phoenix a Windows 11 backdrop. Tune its colors live and share your favorite themes.</p>
 
   <a href="https://github.com/GregVido/Mica-Discord-Phoenix/releases/latest"><strong>Download for Windows</strong></a>
   · <a href="#quick-start">Quick start</a>
+  · <a href="#theme-gallery">Theme gallery</a>
   · <a href="#updates">Updates</a>
 
   <p><a href="https://github.com/GregVido/Mica-Discord-Phoenix/actions/workflows/release.yml"><img src="https://github.com/GregVido/Mica-Discord-Phoenix/actions/workflows/release.yml/badge.svg" alt="Windows build and release status"></a></p>
 </div>
 
-![Animated comparison of Acrylic, Mica and Mica Alt on Discord Phoenix. The wallpaper around the window remains visible.](assets/backdrops-animated.gif)
+![Ember on Windows 11. The same Discord window cycles through Acrylic, Mica and Mica Alt over a red and turquoise wallpaper.](assets/backdrops-animated.gif)
+
+<p align="center">
+  Compare full-size screenshots &nbsp;·&nbsp;
+  <a href="assets/preview-acrylic.jpg">Acrylic</a> &nbsp;·&nbsp;
+  <a href="assets/preview-mica.jpg">Mica</a> &nbsp;·&nbsp;
+  <a href="assets/preview-mica-alt.jpg">Mica Alt</a>
+</p>
 
 <details>
-  <summary>See the WinUI settings</summary>
-  <p align="center"><img src="assets/app-preview.jpg" width="900" alt="Mica Discord Phoenix theme library with backdrop, opacity and color controls"></p>
+  <summary>See the theme editor</summary>
+  <p align="center"><img src="assets/app-preview.jpg" width="900" alt="The Themes page with Ember and Acrylic selected, the Discord accent color and opacity slider, and Windows frame controls"></p>
 </details>
+
+## Theme gallery
+
+**Ember** is the default for new profiles. Updating the app keeps your saved look. Choose a preset under **Themes → Backdrop and palette** to preview it in Discord.
+
+All four screenshots use Acrylic on the same desktop. Select an image to see it at full size.
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <a href="assets/preview-acrylic.jpg"><img src="assets/preview-acrylic.jpg" alt="Ember with warm plum panels and an orange Home flame"></a><br>
+      <strong>Ember</strong> · Default
+    </td>
+    <td width="50%" align="center">
+      <a href="assets/theme-graphite.jpg"><img src="assets/theme-graphite.jpg" alt="Graphite with charcoal panels and a silver-blue Home flame"></a><br>
+      <strong>Graphite</strong>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <a href="assets/theme-glacier.jpg"><img src="assets/theme-glacier.jpg" alt="Glacier with translucent navy panels and a bright blue Home flame"></a><br>
+      <strong>Glacier</strong>
+    </td>
+    <td width="50%" align="center">
+      <a href="assets/theme-high-contrast.jpg"><img src="assets/theme-high-contrast.jpg" alt="High contrast with nearly opaque dark panels and a yellow Home flame"></a><br>
+      <strong>High contrast</strong>
+    </td>
+  </tr>
+</table>
 
 ## Make it yours
 
 - Pick **Acrylic**, **Mica**, **Mica Alt**, or **Solid** in the WinUI 3 app.
-- Turn on **Keep backdrop visible in the background** in **Appearance** to keep the selected material visible while working in another app. **Save profile** keeps this preference for your next Discord launch.
-- Start with **Graphite**, **Ember**, **Glacier**, or **High contrast**. Set a color and opacity for the Discord accent and ten surfaces, including chat, the server rail, sidebars and composer.
+- To keep the material visible while working in another app, turn on **Keep backdrop visible in the background** under **Themes → Backdrop and palette**.
+- Set a color and opacity for the Discord accent and ten surfaces, including chat, the server rail, sidebars and composer. **Reset palette** restores Ember's colors and animated Home flame.
 - Adjust a color, opacity or translucent backdrop while Discord is in the background. Managed clients redraw automatically. **Apply to Discord** saves your current look for future launches.
 - **Keep chat text readable** adds contrast behind messages and usernames as you lower **Main content** opacity. **Profile card background** has a separate color and opacity for Discord profile popups.
 - In **Window frame**, choose a system, custom-color, or hidden border and set the corner style. Windows keeps maximized and snapped windows square.
-- Use **Automatic** HDR protection to keep text readable. On HDR it applies your colors with opaque surfaces. **Allow translucency on HDR** is experimental.
+- Use **Automatic** HDR protection to keep text readable. On HDR it applies your colors with opaque surfaces. **Allow transparency on HDR** is experimental.
 
 ## Quick start
 

@@ -77,10 +77,11 @@ void TestDiscordAccent()
     original[10].color = {.652597f, .855556f, .65098f, 1};
 
     mica::Profile profile;
+    profile.palette[mica::DiscordAccent] = mica::DefaultDiscordAccent;
     auto scene = original;
     Check(mica::TintScene(scene, profile, 1, false), "The original palette should be usable");
     Check(std::memcmp(&scene[1], &original[1], 10 * sizeof(mica::SceneQuad)) == 0,
-          "The default accent must preserve native colors and highlight opacity exactly");
+          "The Discord blue setting must preserve native colors and highlight opacity exactly");
     for (bool opaque : {false, true}) {
         scene = original;
         profile.palette[mica::DiscordAccent] = {0xFF0000, 60};
@@ -265,6 +266,28 @@ void TestThemes()
         }
     } scratch;
 
+    auto fresh = mica::LoadProfile(scratch.exported);
+    Check(fresh.MatchesPreset(mica::Ember) && fresh.MatchesPreset(mica::Presets.front()) &&
+          fresh.palette[mica::WindowBase] == mica::PaletteEntry{0x1B1319, 34} &&
+          fresh.palette[mica::DiscordAccent] == mica::PaletteEntry{0xBB481C, 100} &&
+          fresh.homeIcon == mica::HomeIconStyle{mica::HomeIconMode::Flame, 0xFF985A},
+          "A fresh install must start with the entire Ember preset, including the accent and flame");
+    Check(!std::filesystem::exists(scratch.exported), "Reading the default must not create a saved profile");
+    fresh.material = mica::Material::Mica;
+    Check(fresh.MatchesPreset(mica::Ember), "Changing just the backdrop must preserve the palette selection");
+    fresh.homeIcon.mode = mica::HomeIconMode::Discord;
+    Check(!fresh.MatchesPreset(mica::Ember), "A different Home icon must remain a custom look");
+    mica::SaveProfile(scratch.exported, fresh);
+    Check(mica::LoadProfile(scratch.exported) == fresh, "Loading a saved profile must preserve the user's Home icon");
+    for (auto const& preset : mica::Presets) {
+        fresh.palette = preset.palette;
+        fresh.homeIcon = {mica::HomeIconMode::Flame, preset.flame};
+        mica::SaveProfile(scratch.exported, fresh);
+        Check(mica::LoadProfile(scratch.exported).MatchesPreset(preset), "Reopening a preset must recover its selection");
+        --fresh.palette[mica::DiscordAccent].opacity;
+        Check(!fresh.MatchesPreset(preset), "An edited accent must be shown as custom");
+    }
+
     mica::Profile profile;
     profile.material = mica::Material::MicaAlt;
     profile.keepBackdropInBackground = true;
@@ -294,8 +317,9 @@ void TestThemes()
     auto const imported = mica::ImportTheme(scratch.legacy);
     Check(imported.profile.material == mica::Material::Mica && imported.profile.palette[mica::Chat] == profile.palette[mica::Chat],
           "A saved profile from an earlier version must import");
-    Check(imported.profile.protectChatText && imported.profile.palette[mica::ProfileCard] == mica::Profile{}.palette[mica::ProfileCard],
-          "An earlier theme must get the new readability and profile defaults");
+    Check(imported.profile.protectChatText && imported.profile.palette[mica::ProfileCard] == mica::PaletteEntry{0x302332, 92} &&
+          imported.profile.palette[mica::WindowBase] == mica::PaletteEntry{0x17131B, 28},
+          "An earlier theme must keep the original surface defaults for missing fields");
     Check(imported.profile.frame == mica::FrameStyle{}, "An earlier theme must use the default Windows frame");
     Check(imported.profile.palette[mica::DiscordAccent] == mica::DefaultDiscordAccent,
           "An earlier theme must preserve the native Discord accent");
@@ -334,5 +358,5 @@ int main()
     }
     catch (winrt::hresult_error const& error) { std::cerr << winrt::to_string(error.message()) << '\n'; return 1; }
     catch (std::exception const& error) { std::cerr << error.what() << '\n'; return 1; }
-    std::cout << "Native layout, live palette, Discord accent, Home flame and theme library tests passed.\n";
+    std::cout << "Native layout, Ember defaults, live palette, Discord accent, Home flame and theme library tests passed.\n";
 }

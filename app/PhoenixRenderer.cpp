@@ -1,4 +1,6 @@
 #include "PhoenixRenderer.h"
+#include "HomeIcon.h"
+#include "Launcher.h"
 #include "PhoenixLayout.h"
 #include "PhoenixScene.h"
 
@@ -150,18 +152,39 @@ bool SetBackdrop(HWND window, Backdrop backdrop, Backdrop const* previous, bool 
     return SendMessageTimeoutW(window, WM_NCACTIVATE, active, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 250, nullptr) != 0;
 }
 
+bool SetFrameStyle(HWND window, FrameStyle const& frame)
+{
+    COLORREF border = DWMWA_COLOR_DEFAULT;
+    if (frame.border == BorderMode::Hidden) border = DWMWA_COLOR_NONE;
+    if (frame.border == BorderMode::Custom) {
+        border = RGB((frame.borderRgb >> 16) & 255, (frame.borderRgb >> 8) & 255, frame.borderRgb & 255);
+    }
+
+    auto corners = DWMWCP_DEFAULT;
+    switch (frame.corners) {
+    case CornerMode::Square: corners = DWMWCP_DONOTROUND; break;
+    case CornerMode::Small: corners = DWMWCP_ROUNDSMALL; break;
+    case CornerMode::Rounded: corners = DWMWCP_ROUND; break;
+    default: break;
+    }
+    auto const borderResult = DwmSetWindowAttribute(window, DWMWA_BORDER_COLOR, &border, sizeof(border));
+    auto const cornerResult = DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, &corners, sizeof(corners));
+    return SUCCEEDED(borderResult) && SUCCEEDED(cornerResult);
+}
+
 // Some window APIs send synchronous messages. The debug loop must be able to resume
 // the target while such a window operation is in progress.
 class WindowEffects {
 public:
     struct Result { HWND window; Backdrop backdrop; bool success; bool appearanceAccepted; };
 
-    void Submit(HWND window, std::optional<Backdrop> backdrop, bool repaint)
+    void Submit(HWND window, std::optional<Backdrop> backdrop, bool repaint, std::optional<FrameStyle> frame = {})
     {
         {
             std::scoped_lock lock(mutex);
-            if (!pending || pending->window != window) pending = Work{window, std::nullopt, false};
+            if (!pending || pending->window != window) pending = Work{window};
             if (backdrop) pending->backdrop = backdrop;
+            if (frame) pending->frame = frame;
             pending->repaint |= repaint;
         }
         ready.notify_one();
@@ -173,8 +196,19 @@ public:
         return std::exchange(result, std::nullopt);
     }
 
+    HWND TakeFrameError()
+    {
+        std::scoped_lock lock(mutex);
+        return std::exchange(frameError, nullptr);
+    }
+
 private:
-    struct Work { HWND window; std::optional<Backdrop> backdrop; bool repaint; };
+    struct Work {
+        HWND window;
+        std::optional<Backdrop> backdrop;
+        std::optional<FrameStyle> frame;
+        bool repaint{};
+    };
 
     void Run(std::stop_token stop)
     {
@@ -199,6 +233,7 @@ private:
                     finished = Result{job.window, *job.backdrop, false, false};
                 }
             }
+            auto const frameRejected = job.frame && !SetFrameStyle(job.window, *job.frame);
             if (job.repaint) {
                 // GPUI caches rendered tiles across paints. Reallocate its client rendering
                 // surface, then restore the true client size without moving the HWND.
@@ -212,9 +247,10 @@ private:
                 PostMessageW(job.window, GpuiForceFrame, 0, 0);
                 RedrawWindow(job.window, nullptr, nullptr, RDW_INVALIDATE | RDW_INTERNALPAINT);
             }
-            if (finished) {
+            if (finished || frameRejected) {
                 lock.lock();
-                result = finished;
+                if (finished) result = finished;
+                if (frameRejected) frameError = job.window;
             }
         }
     }
@@ -223,6 +259,7 @@ private:
     std::condition_variable_any ready;
     std::optional<Work> pending;
     std::optional<Result> result;
+    HWND frameError{};
     std::jthread thread{[this](std::stop_token stop) { Run(stop); }};
 };
 
@@ -261,10 +298,14 @@ void RunWindowOnly(DWORD pid, HANDLE process, Profile profile, LiveProfile& live
     status(L"Window effects only · Native surfaces are unavailable for this Discord installation.");
     HWND previous{};
     Backdrop current;
+    std::optional<FrameStyle> currentFrame;
+    HomeIconOverlay icon(AppData() / L"icons", Executable().parent_path() / L"logo-animated.gif");
     while (WaitForSingleObject(process, 150) == WAIT_TIMEOUT) {
         if (auto changed = live.Read()) profile = *changed;
         WindowSearch search{pid};
         EnumWindows(FindWindowForPid, reinterpret_cast<LPARAM>(&search));
+        icon.Update(search.window && IsPhoenixWindow(search.window) ? search.window : nullptr,
+                    profile.homeIcon, profile.palette[Servers].rgb);
         if (!search.window) continue;
         auto const material = profile.hdr == HdrPolicy::Solid || (profile.hdr == HdrPolicy::Automatic && IsHdr(search.window))
                             ? Material::Solid : profile.material;
@@ -278,8 +319,15 @@ void RunWindowOnly(DWORD pid, HANDLE process, Profile profile, LiveProfile& live
                 }
             }
             catch (winrt::hresult_error const&) { status(L"Phoenix opened with its default appearance. Windows rejected the backdrop."); }
+            currentFrame.reset();
             previous = search.window;
             current = backdrop;
+        }
+        if (currentFrame != profile.frame) {
+            currentFrame = profile.frame;
+            if (!SetFrameStyle(search.window, profile.frame)) {
+                status(L"Windows did not apply the window border or corners.");
+            }
         }
     }
 }
@@ -473,8 +521,10 @@ private:
         if (!PhoenixWindow(candidate) || GetWindow(candidate, GW_OWNER) ||
             (IsWindowVisible(window) && (colored || (!initializing && !IsWindowVisible(candidate))))) return false;
         window = candidate;
+        flameTile.reset();
         renderer = 0;
         requested.reset();
+        requestedFrame.reset();
         hdrProtected = profile.hdr == HdrPolicy::Automatic && IsHdr(window);
         translucent = lowerHidden = colored = framed = backdropFailed = false;
         renderedRevision = announcedRevision = 0;
@@ -540,6 +590,10 @@ private:
         restored.resize(list.length);
         auto const scale = std::max(GetDpiForWindow(window), 96u) / 96.0f;
         if (!TintScene(modified, profile, scale, !translucent || !lowerHidden)) return;
+        auto const now = Clock::now();
+        auto const elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - started);
+        auto const phase = animateFlame ? static_cast<float>(elapsed.count() % 1920) / 1920.f : 0.f;
+        flameTile = PaintHomeFlame(modified, profile, phase);
         restoreAddress = list.address;
         restoreThread = id;
         SIZE_T written{};
@@ -566,6 +620,12 @@ private:
                 }
             };
             for (size_t i = 0; i < original.size(); ++i) {
+                if (flameTile) {
+                    // The flame pass also compacts clipped fills. Restore each
+                    // complete primitive only while it matches our painted copy.
+                    restoreField(restored[i], modified[i], original[i]);
+                    continue;
+                }
                 restoreField(restored[i].bounds, modified[i].bounds, original[i].bounds);
                 restoreField(restored[i].clip, modified[i].clip, original[i].clip);
                 restoreField(restored[i].color, modified[i].color, original[i].color);
@@ -606,6 +666,27 @@ private:
         status(L"Reopening Discord Phoenix to apply the saved look…");
     }
 
+    void RefreshFlame(Clock::time_point now)
+    {
+        if (profile.homeIcon.mode != HomeIconMode::Flame || !flameTile || now < nextFlame) return;
+        nextFlame = now + 100ms;
+        if (now >= nextMotionCheck) {
+            BOOL enabled = TRUE;
+            SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0);
+            animateFlame = enabled != FALSE;
+            nextMotionCheck = now + 2s;
+        }
+        // Even a continuously updating chat can reuse a cached server rail.
+        // Only suspend the timer when hidden or during a live window drag.
+        if (!animateFlame || !IsWindowVisible(window) || IsIconic(window)) return;
+        GUITHREADINFO gui{sizeof(gui)};
+        if (GetGUIThreadInfo(GetWindowThreadProcessId(window, nullptr), &gui) && (gui.flags & GUI_INMOVESIZE)) return;
+        POINT center{static_cast<LONG>(flameTile->x + flameTile->width * .5f),
+                     static_cast<LONG>(flameTile->y + flameTile->height * .5f)};
+        if (!ClientToScreen(window, &center) || GetAncestor(WindowFromPoint(center), GA_ROOT) != window) return;
+        effects.Submit(window, std::nullopt, true);
+    }
+
     void Refresh()
     {
         auto const now = Clock::now();
@@ -614,6 +695,7 @@ private:
         bool const first = colored && !reported;
         if (auto const change = live.Read(); change && *change != profile) {
             bool const redraw = change->palette != profile.palette || change->material != profile.material ||
+                                change->homeIcon != profile.homeIcon ||
                                 change->hdr != profile.hdr || change->protectChatText != profile.protectChatText;
             profile = *change;
             if (redraw) {
@@ -637,7 +719,18 @@ private:
             }
             nextStartupPaint = now + 650ms;
         }
-        if (!colored || !IsWindow(window)) return;
+        if (auto const failedWindow = effects.TakeFrameError(); failedWindow && failedWindow == window) {
+            status(L"Windows did not apply the window border or corners.");
+        }
+        auto const custom = profile.homeIcon.mode == HomeIconMode::Image ? profile.homeIcon : HomeIconStyle{};
+        homeIcon.Update(window, custom, profile.palette[Servers].rgb);
+        if (!IsWindow(window)) return;
+        RefreshFlame(now);
+        if (requestedFrame != profile.frame) {
+            requestedFrame = profile.frame;
+            effects.Submit(window, std::nullopt, false, profile.frame);
+        }
+        if (!colored) return;
 
         bool const desiredSolid = profile.material == Material::Solid || profile.hdr == HdrPolicy::Solid;
         bool const startedSolid = startProfile.material == Material::Solid || startProfile.hdr == HdrPolicy::Solid;
@@ -657,7 +750,7 @@ private:
         }
         if (translucent && lowerHidden && !backdropFailed && requested != backdrop) {
             requested = backdrop;
-            effects.Submit(window, backdrop, false);
+            effects.Submit(window, backdrop, false, framed ? std::nullopt : std::optional{profile.frame});
         }
         bool const paletteApplied = renderedRevision != announcedRevision;
         if (paletteApplied && (desiredSolid != startedSolid || profile.hdr != startProfile.hdr)) {
@@ -688,6 +781,7 @@ private:
     RenderStatus const& status;
     HandoffRecovery* handoff;
     WindowEffects effects;
+    HomeIconOverlay homeIcon{AppData() / L"icons", Executable().parent_path() / L"logo-animated.gif"};
     uintptr_t base{}, lowerRoot{}, renderer{}, restoreAddress{};
     DWORD restoreThread{};
     HWND window{};
@@ -697,6 +791,10 @@ private:
     uint64_t profileRevision{1}, renderedRevision{}, announcedRevision{};
     Backdrop applied;
     std::optional<Backdrop> requested;
+    std::optional<FrameStyle> requestedFrame;
+    std::optional<SceneRect> flameTile;
+    Clock::time_point nextFlame{}, nextMotionCheck{};
+    bool animateFlame{true};
     bool backgroundAccepted{true};
     bool initialBreak{true}, translucent{}, lowerHidden{}, hdrProtected{}, colored{}, framed{}, reported{}, backdropFailed{};
     unsigned startupPaints{};

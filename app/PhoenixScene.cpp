@@ -126,6 +126,125 @@ Area Classify(SceneRect const& bounds, SceneRect const& window, float railWidth,
     return AreaCount;
 }
 
+struct HomeSlot {
+    SceneRect button, visible;
+};
+
+// Home scrolls with the divider below it. The rail mask stays put, even
+// when only the bottom of Home is visible below the title bar.
+std::optional<HomeSlot> HomeTile(std::span<SceneQuad const> scene)
+{
+    for (auto const& quad : scene) {
+        auto const& rect = quad.bounds;
+        auto const& rail = quad.clip;
+        if (quad.order != scene.front().order || quad.tag != 0 || rail.x != 0 ||
+            rail.width < 32 || rail.width > 360 || rail.height < rail.width) continue;
+        auto const unit = rail.width / 72;
+        auto const near = [unit](float a, float b) { return std::abs(a - b) <= 1.5f * unit; };
+        auto const top = rect.y - 48 * unit;
+        if (rect.height > 0 && rect.height <= 2 * unit && near(rect.width, 32 * unit) &&
+            near(rect.x, 20 * unit) && top <= rail.y + unit && rail.y > 0 && top + 40 * unit > rail.y) {
+            SceneRect const button{16 * unit, top, 40 * unit, 40 * unit};
+            auto const visibleTop = std::max(top, rail.y);
+            return HomeSlot{button, {button.x, visibleTop, button.width, top + button.height - visibleTop}};
+        }
+    }
+    return {};
+}
+
+// A solid rounded fill is often split into its rectangular center and four
+// curved edges. One rounded quad paints the same area if the clips tile it
+// exactly. Border strips, partial masks and gradients must stay separate.
+bool CompleteFill(std::span<SceneQuad const> parts)
+{
+    auto const& center = parts.front();
+    auto const& edge = parts[1];
+    if (center.tag != 0 || center.color.alpha <= 0 ||
+        center.widths != std::array<float, 4>{} || center.corners != std::array<float, 4>{}) return false;
+    auto const& bounds = center.bounds;
+    auto const& inner = center.clip;
+    if (inner.x <= bounds.x || inner.y <= bounds.y || inner.width <= 0 || inner.height <= 0 ||
+        inner.x + inner.width >= bounds.x + bounds.width || inner.y + inner.height >= bounds.y + bounds.height) return false;
+    for (auto const& part : parts.subspan(1)) {
+        if (part.tag != 0 || part.order != center.order || !SameBounds(part.bounds, bounds) ||
+            part.colorSpace != center.colorSpace || part.color.hue != center.color.hue ||
+            part.color.saturation != center.color.saturation || part.color.lightness != center.color.lightness ||
+            part.color.alpha != center.color.alpha || part.widths != center.widths || part.corners != edge.corners) return false;
+    }
+    auto const matches = [](SceneRect r, float l, float t, float right, float bottom) {
+        return std::abs(r.x - l) < .01f && std::abs(r.y - t) < .01f &&
+               std::abs(r.x + r.width - right) < .01f && std::abs(r.y + r.height - bottom) < .01f;
+    };
+    float const right = bounds.x + bounds.width;
+    float const bottom = bounds.y + bounds.height;
+    float const middle = inner.y + inner.height;
+    return matches(edge.clip, bounds.x, bounds.y, right, inner.y) &&
+           matches(parts[2].clip, bounds.x, middle, right, bottom) &&
+           matches(parts[3].clip, bounds.x, inner.y, inner.x, middle) &&
+           matches(parts[4].clip, inner.x + inner.width, inner.y, right, middle);
+}
+
+constexpr size_t FlameParts = 12;
+
+void DrawFlame(std::span<SceneQuad> parts, HomeSlot const& slot, uint32_t order, Profile const& profile, float phase)
+{
+    // All coordinates are local to the 40-unit Home button.
+    auto const& tile = slot.button;
+    float const scale = tile.width / 40;
+    auto const local = [&](SceneRect r) -> SceneRect {
+        return {tile.x + r.x * scale, tile.y + r.y * scale, r.width * scale, r.height * scale};
+    };
+    size_t index{};
+    auto const shape = [&](SceneRect r, float radius, SceneColor color) -> SceneQuad& {
+        auto& q = parts[index++];
+        q = {};
+        q.bounds = q.clip = local(r);
+        q.order = order;
+        q.corners.fill(radius * scale);
+        q.color = color;
+        return q;
+    };
+    auto const disc = [&](float x, float y, float radius, SceneColor color) -> SceneQuad& {
+        return shape({x - radius, y - radius, radius * 2, radius * 2}, radius, color);
+    };
+    auto const base = ToSceneColor({profile.palette[Servers].rgb, 100});
+    auto const accent = ToSceneColor({profile.homeIcon.rgb, 100});
+    auto const wave = std::sin(phase * 6.2831853f);
+    auto const flicker = std::sin(phase * 12.566371f + .8f);
+    auto outer = accent;
+    outer.lightness = .56f + .035f * flicker;
+    auto inner = accent;
+    inner.hue = std::fmod(inner.hue + .034f, 1.f);
+    inner.lightness = .80f + .035f * wave;
+    auto const tip = 5.f + 1.4f * wave;
+    auto const sway = wave * 1.45f;
+    shape({0, 0, 40, 40}, 10, base);
+    disc(20, 23, 12, outer);
+    disc(14 + sway, 17 + tip - 5, 12, outer).clip = local({11, tip, 17, 15});
+    disc(5 + sway, tip, 13, base).clip = local({7, 2, 14, 15});
+    disc(21, 21, 11, outer).clip = local({24, 9, 9, 16});
+    disc(21, 10 + flicker, 6, base).clip = local({24, 7, 5, 10});
+    disc(21, 26 + wave, 7.5f, inner);
+    disc(16 - sway, 23 + wave, 9, inner).clip = local({16, 13, 11, 13});
+    if (parts.size() == FlameParts) {
+        disc(12 - sway, 14 + wave, 8, outer).clip = local({14, 13, 9, 9});
+        disc(22, 23 + wave, 4, outer).clip = local({24, 17, 4, 9});
+        for (auto offset : {0.f, .5f}) {
+            float const age = std::fmod(phase + offset, 1.f);
+            auto ember = inner;
+            ember.alpha = std::sin(age * 3.14159265f);
+            disc((offset == 0 ? 8.f : 32.f) + wave, 16 - age * 12, .95f, ember);
+        }
+    }
+    for (auto& q : parts) {
+        auto& mask = q.clip;
+        auto const bottom = mask.y + mask.height;
+        mask.y = std::max(mask.y, slot.visible.y);
+        mask.height = std::max(0.f, bottom - mask.y);
+        if (!mask.height) q.color.alpha = 0;
+    }
+}
+
 }
 
 bool TintScene(std::span<SceneQuad> quads, Profile const& profile, float scale, bool opaque)
@@ -198,6 +317,47 @@ bool TintScene(std::span<SceneQuad> quads, Profile const& profile, float scale, 
         }
     }
     return true;
+}
+
+std::optional<SceneRect> PaintHomeFlame(std::span<SceneQuad> quads, Profile const& profile, float phase)
+{
+    if (profile.homeIcon.mode != HomeIconMode::Flame || quads.size() < 5) return {};
+    auto const slot = HomeTile(quads);
+    if (!slot) return {};
+    auto const& tile = slot->visible;
+
+    // Use only existing paint slots. Leave the frame unchanged unless we can
+    // represent both the complete original fills and the entire button.
+    std::array<size_t, FlameParts / 4> fills{};
+    size_t count{};
+    for (size_t i = 1; i < quads.size(); ++i) {
+        auto const& q = quads[i];
+        if (q.order > quads.front().order && q.bounds.x <= tile.x && q.bounds.y <= tile.y &&
+            q.bounds.x + q.bounds.width >= tile.x + tile.width &&
+            q.bounds.y + q.bounds.height >= tile.y + tile.height && q.color.alpha > 0) return {};
+        if (count < fills.size() && i + RoundedPanelQuads <= quads.size() &&
+            CompleteFill(quads.subspan(i, RoundedPanelQuads))) {
+            fills[count++] = i;
+            i += RoundedPanelQuads - 1;
+        }
+    }
+    if (count < 2) return {};
+    size_t target{};
+    size_t nextFill{};
+    for (size_t i = 0; i < quads.size(); ++i) {
+        if (nextFill < count && i == fills[nextFill]) {
+            auto fill = quads[i + 1];
+            fill.clip = fill.bounds;
+            quads[target++] = fill;
+            ++nextFill;
+            i += RoundedPanelQuads - 1;
+        } else {
+            quads[target++] = quads[i];
+        }
+    }
+    auto const order = std::max(quads.front().order + 3, quads[target - 1].order);
+    DrawFlame(quads.subspan(target), *slot, order, profile, phase);
+    return tile;
 }
 
 }

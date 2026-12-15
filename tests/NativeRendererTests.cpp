@@ -1,9 +1,11 @@
 #include "../app/PhoenixLayout.h"
 #include "../app/PhoenixScene.h"
+#include "../app/HomeIcon.h"
 
 #include <windows.h>
 #include <winrt/base.h>
 #include <array>
+#include <cstring>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
@@ -105,6 +107,79 @@ void TestChatAndProfile()
           "A full profile must use the chosen opacity once and preserve the native modal scrim");
 }
 
+void TestHomeFlame()
+{
+    mica::Profile profile;
+    profile.homeIcon = {mica::HomeIconMode::Flame, 0x00FF00};
+    using Scene = std::array<mica::SceneQuad, 18>;
+    auto const makeScene = [](float scale, float scroll) {
+        Scene scene{};
+        scene[0].bounds = scene[0].clip = {0, 0, 1100, 700};
+        scene[1].clip = {0, 32 * scale, 72 * scale, 600};
+        scene[1].bounds = {20 * scale, (80 - scroll) * scale, 32 * scale, scale};
+        for (size_t i = 2; i < 17; i += 5) {
+            float const x = 120.f + 10.f * i;
+            for (size_t j = 0; j < 5; ++j) {
+                scene[i + j].bounds = {x, 100, 40, 30};
+                scene[i + j].color = {0, 0, .1f, 1};
+                if (j) scene[i + j].corners.fill(3);
+            }
+            scene[i].clip = {x + 3, 103, 34, 24};
+            scene[i + 1].clip = {x, 100, 40, 3};
+            scene[i + 2].clip = {x, 127, 40, 3};
+            scene[i + 3].clip = {x, 103, 3, 24};
+            scene[i + 4].clip = {x + 37, 103, 3, 24};
+        }
+        scene.back().tag = 5;
+        scene.back().order = 6;
+        return scene;
+    };
+    for (float scale : {1.f, 1.25f, 1.5f, 2.f}) {
+        auto scene = makeScene(scale, 0);
+        auto next = scene;
+        auto const tile = mica::PaintHomeFlame(scene, profile, 0);
+        Check(tile && tile->x == 16 * scale && tile->y == 32 * scale && tile->width == 40 * scale &&
+              tile->height == 40 * scale, "Home must follow the actual rail scale");
+        Check(scene[2].clip.width == 40 && scene[2].corners[0] == 3 && scene[5].tag == 5 &&
+              scene[6].order >= 6 && scene[7].color.hue == 1.f / 3.f, "Retain the panels, foreground and flame hue");
+        Check(mica::PaintHomeFlame(next, profile, .25f) && next[8].bounds.x != scene[8].bounds.x &&
+              next[6].bounds.x == scene[6].bounds.x, "Animate the tip without moving the button");
+
+        auto scrolled = makeScene(scale, 29);
+        auto const visible = mica::PaintHomeFlame(scrolled, profile, .5f);
+        Check(visible && visible->y == 32 * scale && visible->height == 11 * scale &&
+              scrolled[6].bounds.y == 3 * scale, "Keep the correct fragment when Home scrolls under the title bar");
+        for (size_t i = 6; i < scrolled.size(); ++i)
+            Check(scrolled[i].clip.y >= 32 * scale && scrolled[i].clip.height >= 0, "Never paint over the title bar");
+    }
+
+    auto const unchanged = [&](Scene scene) {
+        auto const original = scene;
+        return !mica::PaintHomeFlame(scene, profile, .5f) &&
+               std::memcmp(scene.data(), original.data(), sizeof(scene)) == 0;
+    };
+    auto incomplete = makeScene(1, 0);
+    incomplete[2].widths[0] = 1;
+    Check(mica::PaintHomeFlame(incomplete, profile, 0) && incomplete[2].widths[0] == 1 &&
+          incomplete[10].bounds.width == 40, "Use a compact flame without taking a bordered panel");
+    incomplete = makeScene(1, 0);
+    incomplete[5].clip.width = 2;
+    incomplete[9].color.alpha = .5f;
+    Check(unchanged(incomplete), "Incomplete and mismatched clips cannot supply paint space");
+    auto obscured = makeScene(1, 0);
+    obscured.back() = obscured.front();
+    obscured.back().order = 5;
+    obscured.back().color.alpha = .6f;
+    Check(unchanged(obscured) && unchanged(makeScene(1, 40)), "Do not draw over a modal or a hidden button");
+    auto hiddenRail = makeScene(1, 0);
+    hiddenRail[1].clip.x = 2;
+    Check(unchanged(hiddenRail), "An unrelated divider must never replace a server icon");
+    for (auto mode : {mica::HomeIconMode::Discord, mica::HomeIconMode::Image}) {
+        profile.homeIcon.mode = mode;
+        Check(unchanged(makeScene(1, 0)), "Respect Discord and imported icon modes");
+    }
+}
+
 void TestThemes()
 {
     struct Scratch {
@@ -113,9 +188,14 @@ void TestThemes()
         std::filesystem::path library = root / L"themes.json";
         std::filesystem::path exported = root / L"export.json";
         std::filesystem::path legacy = root / L"legacy.json";
+        std::filesystem::path assets = root / L"icons";
+        std::filesystem::path importedAssets = root / L"imported";
+        std::filesystem::path originalIcon, importedIcon;
         ~Scratch() {
             std::error_code ignore;
-            for (auto const& file : {library, exported, legacy, root}) std::filesystem::remove(file, ignore);
+            for (auto const& file : {originalIcon, importedIcon, assets, importedAssets, library, exported, legacy, root}) {
+                std::filesystem::remove(file, ignore);
+            }
         }
     } scratch;
 
@@ -125,6 +205,8 @@ void TestThemes()
     profile.protectChatText = false;
     profile.palette[mica::Chat] = {0xFF985A, 42};
     profile.palette[mica::ProfileCard] = {0x434C99, 73};
+    profile.frame = {mica::BorderMode::Custom, mica::CornerMode::Small, 0xD37936};
+    profile.homeIcon = {mica::HomeIconMode::Flame, 0x75C6FF};
     std::vector<mica::Theme> themes{{L"Amber", profile}};
     Check(mica::LoadThemes(scratch.library).empty(), "A missing library must start empty");
     mica::SaveThemes(scratch.library, {}, themes);
@@ -138,12 +220,32 @@ void TestThemes()
     Check(staleRejected, "A stale editor must not overwrite the library");
     mica::ExportTheme(scratch.exported, renamed.front());
     Check(mica::ImportTheme(scratch.exported) == renamed.front(), "An exported theme must round-trip");
+    profile.frame = {mica::BorderMode::Hidden, mica::CornerMode::Square, 0xD37936};
+    mica::SaveProfile(scratch.exported, profile);
+    Check(mica::LoadProfile(scratch.exported) == profile, "A hidden border and square corners must survive a profile save");
     std::ofstream(scratch.legacy) << R"({"backdrop":"mica","areas":{"Chat":{"color":"#FF985A","opacity":42}}})";
     auto const imported = mica::ImportTheme(scratch.legacy);
     Check(imported.profile.material == mica::Material::Mica && imported.profile.palette[mica::Chat] == profile.palette[mica::Chat],
           "A saved profile from an earlier version must import");
     Check(imported.profile.protectChatText && imported.profile.palette[mica::ProfileCard] == mica::Profile{}.palette[mica::ProfileCard],
           "An earlier theme must get the new readability and profile defaults");
+    Check(imported.profile.frame == mica::FrameStyle{}, "An earlier theme must use the default Windows frame");
+    Check(imported.profile.homeIcon == mica::HomeIconStyle{}, "An earlier theme must keep Discord's original icon");
+
+    constexpr uint8_t gif[]{
+        'G', 'I', 'F', '8', '9', 'a', 1, 0, 1, 0, 0x80, 0, 0, 0, 0, 0, 255, 255, 255,
+        0x21, 0xF9, 4, 1, 0, 0, 0, 0, 0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 1, 0x44, 0, 0x3B,
+    };
+    profile.homeIcon = mica::StoreIcon(scratch.assets, gif);
+    scratch.originalIcon = mica::IconAssetPath(scratch.assets, profile.homeIcon);
+    mica::ExportTheme(scratch.exported, {L"Custom icon", profile}, scratch.assets);
+    std::filesystem::remove(scratch.originalIcon);
+    auto shared = mica::ImportTheme(scratch.exported, scratch.importedAssets);
+    scratch.importedIcon = mica::IconAssetPath(scratch.importedAssets, shared.profile.homeIcon);
+    Check(mica::ReadIconBytes(scratch.importedIcon) == std::vector<uint8_t>(std::begin(gif), std::end(gif)),
+          "A custom theme must carry its image independently of the original file");
+    profile.homeIcon.asset = shared.profile.homeIcon.asset;
+    Check(shared.profile == profile, "Exporting the icon must preserve the rest of the theme");
     mica::SaveThemes(scratch.library, renamed, {});
     Check(mica::LoadThemes(scratch.library).empty(), "Deleting the last theme must leave an empty library");
 }
@@ -157,9 +259,10 @@ int main()
         TestRelocatedSignatures();
         TestPalette();
         TestChatAndProfile();
+        TestHomeFlame();
         TestThemes();
     }
     catch (winrt::hresult_error const& error) { std::cerr << winrt::to_string(error.message()) << '\n'; return 1; }
     catch (std::exception const& error) { std::cerr << error.what() << '\n'; return 1; }
-    std::cout << "Native layout, live palette and theme library tests passed.\n";
+    std::cout << "Native layout, live palette, Home flame and theme library tests passed.\n";
 }

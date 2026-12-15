@@ -24,8 +24,9 @@
 - Pick **Acrylic**, **Mica**, **Mica Alt**, or **Solid** in the WinUI 3 app.
 - Turn on **Keep backdrop visible in the background** in **Appearance** to keep the selected material visible while working in another app. **Save profile** keeps this preference for your next Discord launch.
 - Start with **Graphite**, **Ember**, **Glacier**, or **High contrast**. Set a color and opacity for each of the nine surfaces, including chat, the server rail, sidebars and composer.
-- Adjust a color, opacity or translucent backdrop while Discord is in the background. Managed clients redraw automatically. **Use this look in Discord** saves your current look for future launches.
+- Adjust a color, opacity or translucent backdrop while Discord is in the background. Managed clients redraw automatically. **Apply to Discord** saves your current look for future launches.
 - **Keep chat text readable** adds contrast behind messages and usernames as you lower **Main content** opacity. **Profile card background** has a separate color and opacity for Discord profile popups.
+- In **Window frame**, choose a system, custom-color, or hidden border and set the corner style. Windows keeps maximized and snapped windows square.
 - Use **Automatic** HDR protection to keep text readable. On HDR it applies your colors with opaque surfaces. **Allow translucency on HDR** is experimental.
 
 ## Quick start
@@ -34,7 +35,7 @@
 2. Use **Windows 11 x64 (22H2 or later)** and the native Discord Phoenix client in the default dark theme. The native renderer needs no WinDbg, CDB or Python installation.
 3. Open **Mica Discord Phoenix Settings** and go to **Installations**. Select **Install effects** for a detected client. Discord, Canary, PTB, and Development can be configured individually when installed on the PC.
 4. Mica closes the selected client if it is running, starts the monitor, and opens Discord through its official launcher. The status shows when effects are active. On Stable the app uses %LOCALAPPDATA%\Discord\Discord.exe when present.
-5. To change the look, open **Themes**. Click **Use this look in Discord** to save it across your managed clients. To undo the integration for one client, choose **Remove effects** on its installation card.
+5. To change the look, open **Themes**. Click **Apply to Discord** to save it across your managed clients. To undo the integration for one client, choose **Remove effects** on its installation card.
 
 The monitor follows updates to registered clients. Effects are applied in memory, and each client keeps its original executable and files. If Mica attaches to a window late, use **Restart with effects** to initialize its native backdrop. **Settings** includes optional Windows sign-in and shortcut controls.
 
@@ -44,7 +45,10 @@ For a registered client, switching from Electron back to Phoenix in Discord’s 
 
 - **New theme** saves the current editor under a name. Choose a saved theme to load it, then use **Save changes**, **Rename**, or **Delete** to manage it.
 - **Export** writes the displayed theme to a JSON file. **Import** adds a shared theme or an older Mica profile to your library. If a name already exists, the imported theme gets a numbered suffix.
-- **Use this look in Discord** saves the theme for future launches. The library stores your saved themes separately from the active look.
+- **Discord Home icon** lets you keep the original logo, use the built-in animated flame, or pick an image. On supported Phoenix builds, Mica draws the flame in the server rail itself. It follows the Home button as you scroll and move the window. Mica leaves the original button alone when it can't identify the rail safely.
+- **Animated flame** uses your palette’s accent. Mica requests up to ten additional redraws per second while Home is visible, which can increase CPU and GPU use. It pauses these requests when the button is covered, Discord is minimized, or Windows animation effects are disabled.
+- **Custom images** support PNG, JPG, BMP and animated GIF files up to 2 MB. Theme exports include the image. Custom images and Window effects only mode use a separate overlay that hides during window movement and server-rail interaction.
+- **Apply to Discord** saves the theme for future launches. The library stores your saved themes separately from the active look.
 
 ## Discord compatibility
 

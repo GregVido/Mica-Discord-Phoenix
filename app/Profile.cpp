@@ -1,6 +1,8 @@
 #include "Profile.h"
+#include "HomeIcon.h"
 
 #include <windows.h>
+#include <wincrypt.h>
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Foundation.Collections.h>
 
@@ -26,14 +28,24 @@ namespace {
 
 using namespace winrt;
 using namespace Windows::Data::Json;
-constexpr auto MapName = L"Local\\MicaDiscordPhoenix.LiveProfile.3";
-constexpr auto LockName = L"Local\\MicaDiscordPhoenix.LiveProfileLock.3";
+constexpr auto MapName = L"Local\\MicaDiscordPhoenix.LiveProfile.5";
+constexpr auto LockName = L"Local\\MicaDiscordPhoenix.LiveProfileLock.5";
 constexpr auto ThemeFormat = L"mica-discord-phoenix-theme";
 constexpr size_t MaxThemes = 128;
 constexpr std::array Keys{L"Window", L"Title", L"Servers", L"Channels", L"Chat", L"Members", L"Composer", L"Account", L"Controls", L"ProfileCard"};
 static_assert(Keys.size() == AreaCount);
 constexpr std::array Materials{Material::Acrylic, Material::Mica, Material::MicaAlt, Material::Solid};
 constexpr std::array Policies{HdrPolicy::Automatic, HdrPolicy::Solid, HdrPolicy::Experimental};
+constexpr std::array BorderNames{L"system", L"custom", L"hidden"};
+constexpr std::array CornerNames{L"system", L"square", L"small", L"rounded"};
+constexpr std::array IconNames{L"discord", L"flame", L"image"};
+
+template <typename Mode, size_t Count>
+Mode DecodeMode(std::array<wchar_t const*, Count> const& names, std::wstring_view value)
+{
+    auto const match = std::ranges::find(names, value);
+    return match == names.end() ? Mode{} : static_cast<Mode>(match - names.begin());
+}
 
 class Lock {
 public:
@@ -91,9 +103,9 @@ std::wstring_view HdrName(HdrPolicy policy)
 
 namespace {
 
-JsonObject ReadDocument(std::filesystem::path const& path)
+JsonObject ReadDocument(std::filesystem::path const& path, size_t maxBytes = 1024 * 1024)
 {
-    if (std::filesystem::file_size(path) > 1024 * 1024) throw hresult_error(E_INVALIDARG, L"This file exceeds the 1 MB profile limit.");
+    if (std::filesystem::file_size(path) > maxBytes) throw hresult_error(E_INVALIDARG, L"This theme or profile file is too large.");
     std::ifstream input(path, std::ios::binary);
     if (!input) throw hresult_error(E_FAIL, L"The profile file could not be opened.");
     std::string bytes((std::istreambuf_iterator<char>(input)), {});
@@ -112,6 +124,16 @@ Profile DecodeProfile(JsonObject const& document)
     profile.protectChatText = document.GetNamedBoolean(L"protectChatText", profile.protectChatText);
     for (auto value : Materials) if (material == MaterialName(value)) profile.material = value;
     for (auto value : Policies) if (hdr == HdrName(value)) profile.hdr = value;
+
+    auto const frame = document.GetNamedObject(L"frame", JsonObject());
+    profile.frame.border = DecodeMode<BorderMode>(BorderNames, frame.GetNamedString(L"border", L"system"));
+    profile.frame.corners = DecodeMode<CornerMode>(CornerNames, frame.GetNamedString(L"corners", L"system"));
+    profile.frame.borderRgb = ParseRgb(frame.GetNamedString(L"borderColor", FormatRgb(profile.frame.borderRgb)));
+    auto const icon = document.GetNamedObject(L"homeIcon", JsonObject());
+    profile.homeIcon.mode = DecodeMode<HomeIconMode>(IconNames, icon.GetNamedString(L"mode", L"discord"));
+    profile.homeIcon.rgb = ParseRgb(icon.GetNamedString(L"flameColor", FormatRgb(profile.homeIcon.rgb)));
+    auto const asset = icon.GetNamedString(L"asset", L"");
+    if (ValidIconAsset(asset)) std::ranges::copy(asset, profile.homeIcon.asset.begin());
 
     auto const areas = document.GetNamedObject(L"areas", JsonObject());
     for (size_t i = 0; i < Keys.size(); ++i) {
@@ -132,6 +154,17 @@ JsonObject EncodeProfile(Profile const& profile)
     document.SetNamedValue(L"hdr", JsonValue::CreateStringValue(HdrName(profile.hdr)));
     document.SetNamedValue(L"keepBackdropInBackground", JsonValue::CreateBooleanValue(profile.keepBackdropInBackground));
     document.SetNamedValue(L"protectChatText", JsonValue::CreateBooleanValue(profile.protectChatText));
+    JsonObject frame;
+    frame.SetNamedValue(L"border", JsonValue::CreateStringValue(BorderNames.at(static_cast<size_t>(profile.frame.border))));
+    frame.SetNamedValue(L"corners", JsonValue::CreateStringValue(CornerNames.at(static_cast<size_t>(profile.frame.corners))));
+    frame.SetNamedValue(L"borderColor", JsonValue::CreateStringValue(FormatRgb(profile.frame.borderRgb)));
+    document.SetNamedValue(L"frame", frame);
+    JsonObject icon;
+    icon.SetNamedValue(L"mode", JsonValue::CreateStringValue(IconNames.at(static_cast<size_t>(profile.homeIcon.mode))));
+    icon.SetNamedValue(L"flameColor", JsonValue::CreateStringValue(FormatRgb(profile.homeIcon.rgb)));
+    std::wstring_view const asset(profile.homeIcon.asset.data(), profile.homeIcon.asset.size());
+    if (ValidIconAsset(asset)) icon.SetNamedValue(L"asset", JsonValue::CreateStringValue(asset));
+    document.SetNamedValue(L"homeIcon", icon);
     JsonObject areas;
     for (size_t i = 0; i < Keys.size(); ++i) {
         JsonObject area;
@@ -232,21 +265,47 @@ void SaveThemes(std::filesystem::path const& path, std::vector<Theme> const& pre
     WriteDocument(path, document);
 }
 
-Theme ImportTheme(std::filesystem::path const& path)
+Theme ImportTheme(std::filesystem::path const& path, std::filesystem::path const& iconDirectory)
 {
-    auto const document = ReadDocument(path);
-    if (document.GetNamedString(L"format", L"") == ThemeFormat && document.GetNamedNumber(L"version", 0) == 1) return DecodeTheme(document);
+    auto const document = ReadDocument(path, 3 * 1024 * 1024);
+    if (document.GetNamedString(L"format", L"") == ThemeFormat && document.GetNamedNumber(L"version", 0) == 1) {
+        auto theme = DecodeTheme(document);
+        if (theme.profile.homeIcon.mode == HomeIconMode::Image) {
+            auto const encoded = document.GetNamedString(L"iconImage", L"");
+            DWORD size{};
+            if (encoded.empty() || !CryptStringToBinaryW(encoded.c_str(), encoded.size(), CRYPT_STRING_BASE64 | CRYPT_STRING_STRICT,
+                                                        nullptr, &size, nullptr, nullptr) || !size || size > MaxIconBytes) {
+                throw hresult_error(E_INVALIDARG, L"The theme's custom icon is missing or invalid.");
+            }
+            std::vector<uint8_t> bytes(size);
+            if (!CryptStringToBinaryW(encoded.c_str(), encoded.size(), CRYPT_STRING_BASE64 | CRYPT_STRING_STRICT,
+                                      bytes.data(), &size, nullptr, nullptr)) winrt::throw_last_error();
+            theme.profile.homeIcon.asset = StoreIcon(iconDirectory, bytes).asset;
+        }
+        return theme;
+    }
     if (!document.HasKey(L"format") && document.HasKey(L"areas") && document.HasKey(L"backdrop")) {
         return {ThemeName(path.stem().native().substr(0, 64)), DecodeProfile(document)};
     }
     throw hresult_error(E_INVALIDARG, L"Choose an exported Mica Discord Phoenix theme or a saved profile.");
 }
 
-void ExportTheme(std::filesystem::path const& path, Theme const& theme)
+void ExportTheme(std::filesystem::path const& path, Theme const& theme, std::filesystem::path const& iconDirectory)
 {
     auto document = EncodeTheme(theme);
     document.SetNamedValue(L"format", JsonValue::CreateStringValue(ThemeFormat));
     document.SetNamedValue(L"version", JsonValue::CreateNumberValue(1));
+    if (theme.profile.homeIcon.mode == HomeIconMode::Image) {
+        auto const bytes = ReadIconBytes(IconAssetPath(iconDirectory, theme.profile.homeIcon));
+        auto const length = static_cast<DWORD>(bytes.size());
+        DWORD size{};
+        constexpr DWORD flags = CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF;
+        if (!CryptBinaryToStringW(bytes.data(), length, flags, nullptr, &size)) winrt::throw_last_error();
+        std::wstring encoded(size, L'\0');
+        if (!CryptBinaryToStringW(bytes.data(), length, flags, encoded.data(), &size)) winrt::throw_last_error();
+        encoded.resize(size);
+        document.SetNamedValue(L"iconImage", JsonValue::CreateStringValue(encoded));
+    }
     WriteDocument(path, document);
 }
 

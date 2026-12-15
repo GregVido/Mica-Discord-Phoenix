@@ -23,13 +23,14 @@
       <WarningLevel>Level4</WarningLevel>
       <PreprocessorDefinitions>NOMINMAX;WIN32_LEAN_AND_MEAN;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
-    <Link><SubSystem>Console</SubSystem><AdditionalDependencies>windowsapp.lib;%(AdditionalDependencies)</AdditionalDependencies></Link>
+    <Link><SubSystem>Console</SubSystem><AdditionalDependencies>windowsapp.lib;gdiplus.lib;gdi32.lib;shlwapi.lib;crypt32.lib;ole32.lib;oleaut32.lib;dwmapi.lib;uiautomationcore.lib;%(AdditionalDependencies)</AdditionalDependencies></Link>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="NativeRendererTests.cpp" />
     <ClCompile Include="..\app\PhoenixLayout.cpp" />
     <ClCompile Include="..\app\PhoenixScene.cpp" />
     <ClCompile Include="..\app\Profile.cpp" />
+    <ClCompile Include="..\app\HomeIcon.cpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

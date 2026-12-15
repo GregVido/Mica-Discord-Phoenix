@@ -34,6 +34,32 @@ bool Dark(SceneQuad const& quad)
            quad.color.lightness >= 0.0f && quad.color.lightness < 0.23f;
 }
 
+bool TintDiscordAccent(SceneQuad& quad, SceneColor accent, bool keepColor)
+{
+    // Buttons, banners and translucent highlights share a fill. Hover uses
+    // a darker blue. Only match the two original paints, before tinting.
+    auto& color = quad.color;
+    if (quad.tag != 0 || color.alpha <= 0 || color.alpha > 1) return false;
+    static const auto blue = ToSceneColor(DefaultDiscordAccent);
+    static const auto hover = ToSceneColor({0x4452BB, 100});
+    auto const matches = [&](SceneColor const& source) {
+        return std::abs(color.hue - source.hue) < .0001f &&
+               std::abs(color.saturation - source.saturation) < .0001f &&
+               std::abs(color.lightness - source.lightness) < .0001f;
+    };
+    if (!matches(blue)) {
+        if (!matches(hover)) return false;
+        accent.lightness *= hover.lightness / blue.lightness;
+    }
+    if (keepColor) {
+        color.alpha *= accent.alpha;
+    } else {
+        accent.alpha *= color.alpha;
+        color = accent;
+    }
+    return true;
+}
+
 bool Root(SceneQuad const& quad, SceneRect const& window)
 {
     auto const& shape = quad.bounds;
@@ -280,10 +306,13 @@ bool TintScene(std::span<SceneQuad> quads, Profile const& profile, float scale, 
     auto const popout = FindProfilePanel(quads, 300, scale, quads[0].order + 1);
     auto const details = FindProfilePanel(quads, 400, scale, quads[0].order + 1);
     auto const fullProfile = FindFullProfile(quads, details, size, scale);
+    bool const tintAccent = profile.palette[DiscordAccent] != DefaultDiscordAccent;
+    bool const keepAccentColor = profile.palette[DiscordAccent].rgb == DefaultDiscordAccent.rgb;
     bool chatScrim{};
     unsigned roots = 0;
     for (size_t i = 0; i < quads.size(); ++i) {
         auto& quad = quads[i];
+        if (tintAccent && TintDiscordAccent(quad, colors[DiscordAccent], keepAccentColor)) continue;
         if (!Dark(quad)) continue;
         if (i == fullProfile || (popout && i >= *popout && i < *popout + RoundedPanelQuads)) {
             quad.color = colors[ProfileCard];

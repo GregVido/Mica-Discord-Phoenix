@@ -5,6 +5,7 @@
 #include <windows.h>
 #include <winrt/base.h>
 #include <array>
+#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <iostream>
@@ -48,6 +49,71 @@ void TestPalette()
     Check(copy[0].color.saturation == 1 && copy[0].color.alpha == 0.35f, "Window tint and opacity must change");
     Check(copy[1].color.alpha == 1 && copy[1].color.lightness == 0.14f, "Foreground must be untouched");
     Check(mica::TintScene(scene, profile, 1, true) && scene[0].color.alpha == 1, "HDR protection must preserve opaque window base");
+}
+
+void TestDiscordAccent()
+{
+    // Sampled from Phoenix's Add Friend button and translucent chat highlight.
+    constexpr mica::SceneColor blue{.652597f, .855556f, .647059f, 1};
+    std::array<mica::SceneQuad, 11> original{};
+    original[0].bounds = original[0].clip = {0, 0, 1218, 672};
+    original[0].color = {0, .1f, .12f, 1};
+    for (size_t i = 1; i < original.size(); ++i) {
+        original[i].bounds = original[i].clip = {679, 41, 76, 32};
+        original[i].color = blue;
+        original[i].order = 1;
+    }
+    original[1].clip = {682, 44, 70, 26};
+    original[2].clip = {679, 41, 76, 3};
+    original[3].clip = {679, 70, 76, 3};
+    original[4].clip = {679, 44, 3, 26};
+    original[5].clip = {752, 44, 3, 26};
+    original[6].bounds = original[6].clip = {363, 83, 68, 21};
+    original[6].color.alpha = .239216f;
+    original[7].bounds = original[7].clip = {375, 33, 843, 36};
+    original[7].order = 8;
+    original[8].tag = 1;
+    original[9].color = {.563889f, .891f, .531f, 1};
+    original[10].color = {.652597f, .855556f, .65098f, 1};
+
+    mica::Profile profile;
+    auto scene = original;
+    Check(mica::TintScene(scene, profile, 1, false), "The original palette should be usable");
+    Check(std::memcmp(&scene[1], &original[1], 10 * sizeof(mica::SceneQuad)) == 0,
+          "The default accent must preserve native colors and highlight opacity exactly");
+    for (bool opaque : {false, true}) {
+        scene = original;
+        profile.palette[mica::DiscordAccent] = {0xFF0000, 60};
+        profile.palette[mica::WindowBase] = mica::DefaultDiscordAccent;
+        Check(mica::TintScene(scene, profile, 1, opaque), "Accent override should work with either backdrop");
+        for (size_t i = 1; i <= 7; ++i) {
+            auto const& color = scene[i].color;
+            Check(color.hue == 0 && color.saturation == 1 && color.lightness == .5f &&
+                  std::abs(color.alpha - .6f * original[i].color.alpha) < .00001f,
+                  "Tint every button clip, banner and highlight relative to its native opacity");
+            auto expected = original[i];
+            expected.color = color;
+            Check(!std::memcmp(&scene[i], &expected, sizeof(expected)), "Accent changes must preserve geometry");
+        }
+        Check(scene[0].color.hue > .65f && std::memcmp(&scene[8], &original[8], 3 * sizeof(mica::SceneQuad)) == 0,
+              "Preserve themed panels, gradients and unrelated blues");
+    }
+    constexpr mica::SceneColor hover{.647059f, .466667f, .5f, 1};
+    scene = original;
+    scene[1].color = hover;
+    Check(mica::TintScene(scene, profile, 1, false) && scene[1].color.hue == 0 &&
+          scene[1].color.lightness < scene[2].color.lightness && scene[1].color.alpha == .6f,
+          "The hovered button should use a darker shade of the selected accent");
+    profile.palette[mica::DiscordAccent] = {mica::DefaultDiscordAccent.rgb, 35};
+    scene = original;
+    scene[1].color = hover;
+    Check(mica::TintScene(scene, profile, 1, false) && scene[1].color.hue == hover.hue &&
+          scene[1].color.saturation == hover.saturation && scene[1].color.alpha == .35f,
+          "Opacity-only edits must preserve Discord's hover color");
+    profile.palette[mica::DiscordAccent].opacity = 0;
+    scene = original;
+    Check(mica::TintScene(scene, profile, 1, false) && !scene[1].color.alpha && !scene[6].color.alpha,
+          "Zero accent opacity must hide both the button fill and the highlight");
 }
 
 void TestChatAndProfile()
@@ -205,6 +271,7 @@ void TestThemes()
     profile.protectChatText = false;
     profile.palette[mica::Chat] = {0xFF985A, 42};
     profile.palette[mica::ProfileCard] = {0x434C99, 73};
+    profile.palette[mica::DiscordAccent] = {0xBB481C, 88};
     profile.frame = {mica::BorderMode::Custom, mica::CornerMode::Small, 0xD37936};
     profile.homeIcon = {mica::HomeIconMode::Flame, 0x75C6FF};
     std::vector<mica::Theme> themes{{L"Amber", profile}};
@@ -230,6 +297,8 @@ void TestThemes()
     Check(imported.profile.protectChatText && imported.profile.palette[mica::ProfileCard] == mica::Profile{}.palette[mica::ProfileCard],
           "An earlier theme must get the new readability and profile defaults");
     Check(imported.profile.frame == mica::FrameStyle{}, "An earlier theme must use the default Windows frame");
+    Check(imported.profile.palette[mica::DiscordAccent] == mica::DefaultDiscordAccent,
+          "An earlier theme must preserve the native Discord accent");
     Check(imported.profile.homeIcon == mica::HomeIconStyle{}, "An earlier theme must keep Discord's original icon");
 
     constexpr uint8_t gif[]{
@@ -258,11 +327,12 @@ int main()
         winrt::init_apartment();
         TestRelocatedSignatures();
         TestPalette();
+        TestDiscordAccent();
         TestChatAndProfile();
         TestHomeFlame();
         TestThemes();
     }
     catch (winrt::hresult_error const& error) { std::cerr << winrt::to_string(error.message()) << '\n'; return 1; }
     catch (std::exception const& error) { std::cerr << error.what() << '\n'; return 1; }
-    std::cout << "Native layout, live palette, Home flame and theme library tests passed.\n";
+    std::cout << "Native layout, live palette, Discord accent, Home flame and theme library tests passed.\n";
 }

@@ -28,11 +28,11 @@ namespace {
 
 using namespace winrt;
 using namespace Windows::Data::Json;
-constexpr auto MapName = L"Local\\MicaDiscordPhoenix.LiveProfile.5";
-constexpr auto LockName = L"Local\\MicaDiscordPhoenix.LiveProfileLock.5";
+constexpr auto MapName = L"Local\\MicaDiscordPhoenix.LiveProfile.6";
+constexpr auto LockName = L"Local\\MicaDiscordPhoenix.LiveProfileLock.6";
 constexpr auto ThemeFormat = L"mica-discord-phoenix-theme";
 constexpr size_t MaxThemes = 128;
-constexpr std::array Keys{L"Window", L"Title", L"Servers", L"Channels", L"Chat", L"Members", L"Composer", L"Account", L"Controls", L"ProfileCard"};
+constexpr std::array Keys{L"Window", L"Title", L"Servers", L"Channels", L"Chat", L"Members", L"Composer", L"Account", L"Controls", L"ProfileCard", L"DiscordAccent"};
 static_assert(Keys.size() == AreaCount);
 constexpr std::array Materials{Material::Acrylic, Material::Mica, Material::MicaAlt, Material::Solid};
 constexpr std::array Policies{HdrPolicy::Automatic, HdrPolicy::Solid, HdrPolicy::Experimental};

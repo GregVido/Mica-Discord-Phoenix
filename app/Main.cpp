@@ -54,6 +54,7 @@ struct SurfaceStyle {
 constexpr std::array<wchar_t const*, mica::AreaCount> SurfaceLabels{
     L"Window base", L"Title bar and header", L"Server rail", L"Channels and DMs", L"Main content",
     L"Members list", L"Message composer", L"Account and voice controls", L"Cards and controls", L"Profile card background",
+    L"Discord accent",
 };
 
 struct Preset {
@@ -64,13 +65,13 @@ struct Preset {
 
 constexpr Preset Presets[]{
     {L"Graphite", 0xA6B2C7, {{L"#14171D",32},{L"#1C2028",55},{L"#171B22",52},{L"#20242B",56},{L"#22262F",58},
-                   {L"#20252F",64},{L"#2B313D",82},{L"#29313A",76},{L"#343B48",88},{L"#242A35",92}}},
+                   {L"#20252F",64},{L"#2B313D",82},{L"#29313A",76},{L"#343B48",88},{L"#242A35",92},{L"#526584",100}}},
     {L"Ember", 0xFF985A, {{L"#1B1319",34},{L"#3B2326",61},{L"#352026",57},{L"#302024",59},{L"#321D24",58},
-                {L"#35232A",64},{L"#4A2B31",85},{L"#43262D",79},{L"#513338",88},{L"#3B252C",92}}},
+                {L"#35232A",64},{L"#4A2B31",85},{L"#43262D",79},{L"#513338",88},{L"#3B252C",92},{L"#BB481C",100}}},
     {L"Glacier", 0x75C6FF, {{L"#111C2A",28},{L"#20364C",55},{L"#162B40",50},{L"#1B3046",54},{L"#162941",50},
-                  {L"#223A52",61},{L"#233B56",80},{L"#22354D",75},{L"#2C4664",85},{L"#22354D",92}}},
+                  {L"#223A52",61},{L"#233B56",80},{L"#22354D",75},{L"#2C4664",85},{L"#22354D",92},{L"#126EA5",100}}},
     {L"High contrast", 0xFFF19A, {{L"#101117",60},{L"#161921",79},{L"#13161E",79},{L"#171922",83},{L"#181A22",86},
-                        {L"#181B25",88},{L"#222631",94},{L"#212530",93},{L"#272D3A",96},{L"#181B25",100}}},
+                        {L"#181B25",88},{L"#222631",94},{L"#212530",93},{L"#272D3A",96},{L"#181B25",100},{L"#745611",100}}},
 };
 
 TextBlock Text(std::wstring_view value, double size = 14)
@@ -684,6 +685,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         options.Children().Append(preset);
         options.Children().Append(hdr);
         look.Children().Append(ResponsiveColumns(materialOptions, options, 565));
+        look.Children().Append(BuildRow(mica::DiscordAccent));
         page.Children().Append(Card(look));
         page.Children().Append(BuildFrameCard());
         page.Children().Append(BuildHomeIconCard());
@@ -697,7 +699,9 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         Automation::AutomationProperties::SetHelpText(protectChatText,
             L"Adds a dark layer behind messages and usernames when the main content is translucent.");
         palette.Children().Append(protectChatText);
-        for (size_t i = 0; i < rows.size(); ++i) palette.Children().Append(BuildRow(i));
+        for (size_t i = 0; i < rows.size(); ++i) {
+            if (i != mica::DiscordAccent) palette.Children().Append(BuildRow(i));
+        }
         auto reset = IconAction(L"\uE72C", L"Reset palette", [this] { LoadDefaultPalette(); }, true);
         reset.Margin({0, 9, 0, 0});
         palette.Children().Append(reset);
@@ -1203,9 +1207,29 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
             SetPercentage(i, args.NewValue());
             QueueLive();
         });
-        color.Children().Append(label);
-        Grid::SetColumn(controls.swatch, 1);
-        color.Children().Append(controls.swatch);
+        if (i == mica::DiscordAccent) {
+            StackPanel heading;
+            heading.VerticalAlignment(VerticalAlignment::Center);
+            heading.Children().Append(label);
+            auto description = Text(L"Buttons, banners and highlights", 12);
+            description.Foreground(Brush(L"#C9B6C7"));
+            heading.Children().Append(description);
+            color.Children().Append(heading);
+            auto actions = Horizontal(6);
+            actions.VerticalAlignment(VerticalAlignment::Center);
+            actions.Children().Append(controls.swatch);
+            actions.Children().Append(IconAction(L"\uE72C", L"Restore Discord blue and original opacity", [this] {
+                constexpr auto original = mica::DefaultDiscordAccent;
+                preset.SelectedIndex(0);
+                SetStyle(mica::DiscordAccent, mica::FormatRgb(original.rgb), original.opacity);
+            }));
+            Grid::SetColumn(actions, 1);
+            color.Children().Append(actions);
+        } else {
+            color.Children().Append(label);
+            Grid::SetColumn(controls.swatch, 1);
+            color.Children().Append(controls.swatch);
+        }
         Grid opacity;
         opacity.ColumnSpacing(7);
         opacity.ColumnDefinitions().Append(ColumnDefinition());
@@ -1215,7 +1239,8 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         opacity.Children().Append(controls.opacity);
         Grid::SetColumn(controls.percentage, 1);
         opacity.Children().Append(controls.percentage);
-        return ResponsiveColumns(color, opacity, 480);
+        return i == mica::DiscordAccent ? ResponsiveColumns(color, opacity, 600, 1.4)
+                                        : ResponsiveColumns(color, opacity, 480);
     }
 
     void SetPercentage(size_t i, double value)

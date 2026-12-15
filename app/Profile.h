@@ -16,7 +16,7 @@ enum class HdrPolicy : uint32_t { Automatic, Solid, Experimental };
 enum class BorderMode : uint32_t { System, Custom, Hidden };
 enum class CornerMode : uint32_t { System, Square, Small, Rounded };
 enum class HomeIconMode : uint32_t { Discord, Flame, Image };
-enum Area { WindowBase, TitleBar, Servers, Channels, Chat, Members, Composer, Account, Controls, ProfileCard, AreaCount };
+enum Area { WindowBase, TitleBar, Servers, Channels, Chat, Members, Composer, Account, Controls, ProfileCard, DiscordAccent, AreaCount };
 
 struct FrameStyle {
     BorderMode border{BorderMode::System};
@@ -30,6 +30,8 @@ struct PaletteEntry {
     uint32_t opacity;
     bool operator==(PaletteEntry const&) const = default;
 };
+
+inline constexpr PaletteEntry DefaultDiscordAccent{0x5865F2, 100};
 
 struct HomeIconStyle {
     HomeIconMode mode{HomeIconMode::Discord};
@@ -46,6 +48,7 @@ struct Profile {
     std::array<PaletteEntry, AreaCount> palette{{
         {0x17131B, 28}, {0x211923, 48}, {0x1D1620, 46}, {0x211923, 48}, {0x241B26, 52},
         {0x211923, 60}, {0x302435, 80}, {0x2C2231, 76}, {0x382A3B, 88}, {0x302332, 92},
+        DefaultDiscordAccent,
     }};
     FrameStyle frame;
     HomeIconStyle homeIcon;

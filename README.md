@@ -23,7 +23,7 @@
 
 - Pick **Acrylic**, **Mica**, **Mica Alt**, or **Solid** in the WinUI 3 app.
 - Turn on **Keep backdrop visible in the background** in **Appearance** to keep the selected material visible while working in another app. **Save profile** keeps this preference for your next Discord launch.
-- Start with **Graphite**, **Ember**, **Glacier**, or **High contrast**. Set a color and opacity for each of the nine surfaces, including chat, the server rail, sidebars and composer.
+- Start with **Graphite**, **Ember**, **Glacier**, or **High contrast**. Set a color and opacity for the Discord accent and ten surfaces, including chat, the server rail, sidebars and composer.
 - Adjust a color, opacity or translucent backdrop while Discord is in the background. Managed clients redraw automatically. **Apply to Discord** saves your current look for future launches.
 - **Keep chat text readable** adds contrast behind messages and usernames as you lower **Main content** opacity. **Profile card background** has a separate color and opacity for Discord profile popups.
 - In **Window frame**, choose a system, custom-color, or hidden border and set the corner style. Windows keeps maximized and snapped windows square.
@@ -43,6 +43,7 @@ For a registered client, switching from Electron back to Phoenix in Discord’s 
 
 ## Theme library
 
+- Under **Themes → Backdrop and palette**, use **Discord accent** to recolor blue buttons, banners and highlights in Phoenix. Buttons darken on hover. The slider scales the original opacity, so highlights stay subtler than buttons. The reset arrow restores Discord blue (`#5865F2`) at 100%. Older themes keep the original blue. Text, links and images keep their own colors.
 - **New theme** saves the current editor under a name. Choose a saved theme to load it, then use **Save changes**, **Rename**, or **Delete** to manage it.
 - **Export** writes the displayed theme to a JSON file. **Import** adds a shared theme or an older Mica profile to your library. If a name already exists, the imported theme gets a numbered suffix.
 - **Discord Home icon** lets you keep the original logo, use the built-in animated flame, or pick an image. On supported Phoenix builds, Mica draws the flame in the server rail itself. It follows the Home button as you scroll and move the window. Mica leaves the original button alone when it can't identify the rail safely.

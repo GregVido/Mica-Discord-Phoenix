@@ -152,6 +152,52 @@ Area Classify(SceneRect const& bounds, SceneRect const& window, float railWidth,
     return AreaCount;
 }
 
+void TintShadows(std::span<SceneQuad> scene, SceneColor tint, float rail, float navigation, float title, float scale)
+{
+    // Phoenix fades scrolling content into the original opaque background.
+    // Find the panels before tinting their fills. Their clips can appear on
+    // either side of the fade in draw order.
+    auto const near = [scale](float a, float b) { return std::abs(a - b) <= 1.5f * scale; };
+    auto const& window = scene.front().bounds;
+    float const inset = 8 * scale;
+    for (auto& quad : scene) {
+        if (quad.tag != SceneQuad::LinearGradient || quad.widths != std::array<float, 4>{}) continue;
+        auto& b = quad.bounds;
+        auto const& clip = quad.clip;
+        auto const& source = quad.stops[0].color;
+        if (!(source.lightness >= 0 && source.lightness < .23f &&
+              source.saturation >= 0 && source.saturation <= .28f)) continue;
+        if (quad.angle == 180 && near(b.height, 16 * scale)) {
+            bool const onRail = near(b.x, 0) && near(b.width, rail);
+            if (!onRail && (!near(b.x, navigation) || b.width < 160 * scale)) continue;
+            // Match the outer fill by its width. The composer's inset fill
+            // is two pixels narrower and often comes last in draw order.
+            auto const panel = std::ranges::find_if(scene, [&](SceneQuad const& candidate) {
+                auto const& r = candidate.bounds;
+                if (!near(r.x, b.x + inset) || !near(r.y, b.y) || r.height < 28 * scale ||
+                    !near(r.y + r.height, window.height - inset) || !Dark(candidate)) return false;
+                return onRail ? near(r.x + r.width, navigation - inset) : near(r.width, b.width);
+            });
+            if (panel == scene.end()) continue;
+
+            // The original strip starts 8 px left of the panel and ends
+            // inside it. End the fade at its straight top edge instead.
+            auto const& edge = panel->bounds;
+            b = {edge.x + inset, edge.y - inset, edge.width - 2 * inset, inset};
+            quad.corners = {inset, inset, 0, 0};
+        } else {
+            // Only the narrow fade at the right edge of the chat title.
+            if (quad.angle != 90 || !near(b.width, inset) || !near(b.height, 32 * scale) ||
+                !near(b.y, title + inset) || !near(clip.x, navigation + 2 * inset) ||
+                !near(clip.y, b.y) || !near(clip.height, b.height) ||
+                !near(clip.x + clip.width, b.x + b.width)) continue;
+        }
+        quad.stops[0] = {{tint.hue, tint.saturation, tint.lightness, 0}, 0};
+        quad.stops[1] = {tint, 1};
+        if (!tint.alpha) quad.clip.height = 0; // Skip even the gradient shader's alpha dithering.
+    }
+}
+
 struct HomeSlot {
     SceneRect button, visible;
 };
@@ -301,6 +347,7 @@ bool TintScene(std::span<SceneQuad> quads, Profile const& profile, float scale, 
         }
     }
 
+    TintShadows(quads, colors[Shadows], rail, navigation, title, scale);
     auto const split = quads.size() >= 3 && Root(quads[1], size) && Root(quads[2], size) &&
                        Dark(quads[1]) && Dark(quads[2]) && quads[1].order == quads[0].order && quads[2].order == quads[0].order;
     auto const popout = FindProfilePanel(quads, 300, scale, quads[0].order + 1);

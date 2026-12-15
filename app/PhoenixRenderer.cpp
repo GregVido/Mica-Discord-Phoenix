@@ -620,9 +620,9 @@ private:
                 }
             };
             for (size_t i = 0; i < original.size(); ++i) {
-                if (flameTile) {
-                    // The flame pass also compacts clipped fills. Restore each
-                    // complete primitive only while it matches our painted copy.
+                if (flameTile || original[i].tag == SceneQuad::LinearGradient) {
+                    // Compacted fills and shadow gradients need their geometry
+                    // and paint restored together, only if still unchanged.
                     restoreField(restored[i], modified[i], original[i]);
                     continue;
                 }

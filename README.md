@@ -83,6 +83,7 @@ For a registered client, switching from Electron back to Phoenix in Discord’s 
 ## Theme library
 
 - Under **Themes → Backdrop and palette**, use **Discord accent** to recolor blue buttons, banners and highlights in Phoenix. Buttons darken on hover. The slider scales the original opacity, so highlights stay subtler than buttons. The reset arrow restores Discord blue (`#5865F2`) at 100%. Older themes keep the original blue. Text, links and images keep their own colors.
+- Under **Themes → Surface colors and opacity → Shadows**, pick a color for the fades above the message box and account panel and at the edge of the chat title. Raise the opacity to preview the effect. All presets and older themes start at 0% to keep the gaps between panels clear. This setting leaves the Windows desktop shadow unchanged.
 - **New theme** saves the current editor under a name. Choose a saved theme to load it, then use **Save changes**, **Rename**, or **Delete** to manage it.
 - **Export** writes the displayed theme to a JSON file. **Import** adds a shared theme or an older Mica profile to your library. If a name already exists, the imported theme gets a numbered suffix.
 - **Discord Home icon** lets you keep the original logo, use the built-in animated flame, or pick an image. On supported Phoenix builds, Mica draws the flame in the server rail itself. It follows the Home button as you scroll and move the window. Mica leaves the original button alone when it can't identify the rail safely.

@@ -28,11 +28,12 @@ namespace {
 
 using namespace winrt;
 using namespace Windows::Data::Json;
-constexpr auto MapName = L"Local\\MicaDiscordPhoenix.LiveProfile.6";
-constexpr auto LockName = L"Local\\MicaDiscordPhoenix.LiveProfileLock.6";
+// The shared packet embeds Profile, so palette changes require a new mapping and lock.
+constexpr auto MapName = L"Local\\MicaDiscordPhoenix.LiveProfile.7";
+constexpr auto LockName = L"Local\\MicaDiscordPhoenix.LiveProfileLock.7";
 constexpr auto ThemeFormat = L"mica-discord-phoenix-theme";
 constexpr size_t MaxThemes = 128;
-constexpr std::array Keys{L"Window", L"Title", L"Servers", L"Channels", L"Chat", L"Members", L"Composer", L"Account", L"Controls", L"ProfileCard", L"DiscordAccent"};
+constexpr std::array Keys{L"Window", L"Title", L"Servers", L"Channels", L"Chat", L"Members", L"Composer", L"Account", L"Controls", L"ProfileCard", L"DiscordAccent", L"Shadows"};
 static_assert(Keys.size() == AreaCount);
 constexpr std::array Materials{Material::Acrylic, Material::Mica, Material::MicaAlt, Material::Solid};
 constexpr std::array Policies{HdrPolicy::Automatic, HdrPolicy::Solid, HdrPolicy::Experimental};
@@ -123,7 +124,7 @@ Profile DecodeProfile(JsonObject const& document)
     profile.palette = {{
         {0x17131B, 28}, {0x211923, 48}, {0x1D1620, 46}, {0x211923, 48}, {0x241B26, 52},
         {0x211923, 60}, {0x302435, 80}, {0x2C2231, 76}, {0x382A3B, 88}, {0x302332, 92},
-        DefaultDiscordAccent,
+        DefaultDiscordAccent, DefaultShadows,
     }};
     auto const material = document.GetNamedString(L"backdrop", L"acrylic");
     auto const hdr = document.GetNamedString(L"hdr", L"auto");

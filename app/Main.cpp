@@ -46,11 +46,12 @@ constexpr std::array Materials{ mica::Material::Acrylic, mica::Material::Mica, m
 constexpr std::array MaterialLabels{ L"Acrylic", L"Mica", L"Mica Alt", L"Solid" };
 constexpr std::array HdrOptions{ mica::HdrPolicy::Automatic, mica::HdrPolicy::Solid, mica::HdrPolicy::Experimental };
 
-constexpr std::array<wchar_t const*, mica::AreaCount> SurfaceLabels{
+constexpr std::array SurfaceLabels{
     L"Window base", L"Title bar and header", L"Server rail", L"Channels and DMs", L"Main content",
     L"Members list", L"Message composer", L"Account and voice controls", L"Cards and controls", L"Profile card background",
-    L"Discord accent",
+    L"Discord accent", L"Shadows",
 };
+static_assert(SurfaceLabels.size() == mica::AreaCount);
 
 TextBlock Text(std::wstring_view value, double size = 14)
 {
@@ -1183,14 +1184,19 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
             SetPercentage(i, args.NewValue());
             QueueLive();
         });
-        if (i == mica::DiscordAccent) {
+        if (i == mica::DiscordAccent || i == mica::Shadows) {
             StackPanel heading;
             heading.VerticalAlignment(VerticalAlignment::Center);
             heading.Children().Append(label);
-            auto description = Text(L"Buttons, banners and highlights", 12);
+            auto description = Text(i == mica::DiscordAccent ? L"Buttons, banners and highlights"
+                                                             : L"0% hides shadows", 12);
             description.Foreground(Brush(L"#C9B6C7"));
             heading.Children().Append(description);
             color.Children().Append(heading);
+        } else {
+            color.Children().Append(label);
+        }
+        if (i == mica::DiscordAccent) {
             auto actions = Horizontal(6);
             actions.VerticalAlignment(VerticalAlignment::Center);
             actions.Children().Append(controls.swatch);
@@ -1201,7 +1207,6 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
             Grid::SetColumn(actions, 1);
             color.Children().Append(actions);
         } else {
-            color.Children().Append(label);
             Grid::SetColumn(controls.swatch, 1);
             color.Children().Append(controls.swatch);
         }

@@ -117,6 +117,82 @@ void TestDiscordAccent()
           "Zero accent opacity must hide both the button fill and the highlight");
 }
 
+void TestShadows()
+{
+    for (float scale : {1.f, 1.25f, 2.f}) {
+        auto const rect = [scale](float x, float y, float w, float h) {
+            return mica::SceneRect{x * scale, y * scale, w * scale, h * scale};
+        };
+        auto const panel = [](mica::SceneRect b) {
+            mica::SceneQuad q{};
+            q.bounds = q.clip = b;
+            q.color = {.66f, .07f, .11f, 1};
+            return q;
+        };
+        auto const fade = [](mica::SceneRect b, mica::SceneRect clip, float angle) {
+            mica::SceneQuad q{};
+            q.bounds = b;
+            q.clip = clip;
+            q.tag = 1;
+            q.angle = angle;
+            q.stops[0] = {{.66f, .07f, .11f, 0}, 0};
+            q.stops[1] = {{.66f, .07f, .11f, 1}, 1};
+            return q;
+        };
+
+        // The chat fade starts 8 px outside the composer. The rail fade
+        // occupies just 72 px of a much wider account panel.
+        auto const window = rect(0, 0, 1220, 673);
+        auto const chat = rect(291, 33, 929, 640);
+        std::array original{
+            panel(window), panel(rect(73, 33, 218, 640)),
+            fade(rect(0, 607, 72, 16), window, 180),
+            fade(rect(291, 607, 648, 16), chat, 180),
+            fade(rect(748, 41, 8, 32), rect(307, 41, 449, 32), 90),
+            panel(rect(8, 607, 275, 58)), panel(rect(299, 607, 648, 58)),
+            fade(rect(8, 607, 275, 58), window, 90),
+            fade(rect(291, 400, 648, 16), chat, 180),
+            fade(rect(291, 607, 648, 16), chat, 90),
+            fade(rect(748, 41, 8, 32), window, 90),
+            fade(rect(291, 607, 648, 16), chat, 180),
+            panel(rect(300, 608, 646, 56)), // The inner composer fill is drawn last.
+        };
+        original[11].stops[0].color.saturation = .85f;
+        mica::Profile profile;
+        auto scene = original;
+        Check(mica::TintScene(scene, profile, scale, false), "The bottom panels must be recognized");
+        for (size_t i = 2; i <= 4; ++i) {
+            Check(!scene[i].clip.height && !scene[i].stops[1].color.alpha, "No dark seams with shadows off");
+        }
+        profile.palette[mica::Shadows] = {0x00FF00, 37};
+        for (bool opaque : {false, true}) {
+            scene = original;
+            Check(mica::TintScene(scene, profile, scale, opaque), "Shadows should work with or without transparency");
+            for (size_t i = 2; i <= 4; ++i) {
+                auto const& q = scene[i];
+                Check(q.stops[0].color.alpha == 0 && q.stops[1].color.alpha == .37f &&
+                      q.stops[0].color.hue == q.stops[1].color.hue && q.stops[1].color.saturation == 1 &&
+                      std::abs(q.stops[1].color.hue - 1.f / 3) < .00001f, "Fade into the chosen shadow tint");
+                Check(std::memcmp(&q.clip, &original[i].clip, sizeof(q.clip)) == 0, "Keep native clipping");
+                if (i == 4) continue;
+                auto const& b = q.bounds;
+                auto const& surface = original[i + 3].bounds;
+                Check(b.x == surface.x + 8 * scale && b.width == surface.width - 16 * scale &&
+                      b.y + b.height == surface.y && b.height == 8 * scale,
+                      "Even a colored shadow must stay out of the side gap and panel interior");
+            }
+            Check(!std::memcmp(&scene[7], &original[7], 5 * sizeof(mica::SceneQuad)),
+                  "Preserve profile gradients and unrelated toolbar, chat and colorful fills");
+        }
+        scene = original;
+        scene[5].bounds.y -= 50 * scale;
+        scene[6].bounds.width -= 42 * scale;
+        Check(mica::TintScene(scene, profile, scale, false) &&
+              !std::memcmp(&scene[2], &original[2], 2 * sizeof(mica::SceneQuad)),
+              "Unmatched fades must keep their original colors and geometry");
+    }
+}
+
 void TestChatAndProfile()
 {
     auto quad = [](mica::SceneRect bounds, uint32_t order = 1) {
@@ -280,6 +356,7 @@ void TestThemes()
     mica::SaveProfile(scratch.exported, fresh);
     Check(mica::LoadProfile(scratch.exported) == fresh, "Loading a saved profile must preserve the user's Home icon");
     for (auto const& preset : mica::Presets) {
+        Check(preset.palette[mica::Shadows] == mica::DefaultShadows, "Preset shadows must start hidden");
         fresh.palette = preset.palette;
         fresh.homeIcon = {mica::HomeIconMode::Flame, preset.flame};
         mica::SaveProfile(scratch.exported, fresh);
@@ -295,6 +372,7 @@ void TestThemes()
     profile.palette[mica::Chat] = {0xFF985A, 42};
     profile.palette[mica::ProfileCard] = {0x434C99, 73};
     profile.palette[mica::DiscordAccent] = {0xBB481C, 88};
+    profile.palette[mica::Shadows] = {0xA553FF, 43};
     profile.frame = {mica::BorderMode::Custom, mica::CornerMode::Small, 0xD37936};
     profile.homeIcon = {mica::HomeIconMode::Flame, 0x75C6FF};
     std::vector<mica::Theme> themes{{L"Amber", profile}};
@@ -323,6 +401,8 @@ void TestThemes()
     Check(imported.profile.frame == mica::FrameStyle{}, "An earlier theme must use the default Windows frame");
     Check(imported.profile.palette[mica::DiscordAccent] == mica::DefaultDiscordAccent,
           "An earlier theme must preserve the native Discord accent");
+    Check(imported.profile.palette[mica::Shadows] == mica::DefaultShadows,
+          "An earlier theme must start without the dark edge artifacts");
     Check(imported.profile.homeIcon == mica::HomeIconStyle{}, "An earlier theme must keep Discord's original icon");
 
     constexpr uint8_t gif[]{
@@ -352,11 +432,12 @@ int main()
         TestRelocatedSignatures();
         TestPalette();
         TestDiscordAccent();
+        TestShadows();
         TestChatAndProfile();
         TestHomeFlame();
         TestThemes();
     }
     catch (winrt::hresult_error const& error) { std::cerr << winrt::to_string(error.message()) << '\n'; return 1; }
     catch (std::exception const& error) { std::cerr << error.what() << '\n'; return 1; }
-    std::cout << "Native layout, Ember defaults, live palette, Discord accent, Home flame and theme library tests passed.\n";
+    std::cout << "Native layout, Ember defaults, live palette, Discord accent, shadows, Home flame and theme library tests passed.\n";
 }

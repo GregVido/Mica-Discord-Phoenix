@@ -14,6 +14,7 @@ struct RenderStatus {
 };
 struct HandoffRecovery {
     std::function<bool()> canRestart;
+    std::function<bool()> quitInTray;
     bool closing{};
 };
 void RunPhoenix(std::filesystem::path const& executable, bool native, Profile const& initial,

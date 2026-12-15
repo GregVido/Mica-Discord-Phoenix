@@ -395,7 +395,7 @@ private:
 
     void AddThread(DWORD id)
     {
-        winrt::handle thread{OpenThread(THREAD_GET_CONTEXT | THREAD_SET_CONTEXT, FALSE, id)};
+        winrt::handle thread{OpenThread(THREAD_GET_CONTEXT | THREAD_SET_CONTEXT | THREAD_SUSPEND_RESUME, FALSE, id)};
         if (!thread) winrt::throw_last_error();
         ConfigureThread(thread.get());
         threads.emplace(id, std::move(thread));
@@ -407,6 +407,24 @@ private:
         for (auto const& [id, thread] : threads) {
             try { ConfigureThread(thread.get()); } catch (...) {}
         }
+    }
+
+    void RefreshWindowThread(HWND target) const
+    {
+        // A thread attached while Windows is starting it can lose its debug registers
+        // when the loader restores its initial context. Rearm before requesting a frame.
+        auto const id = GetWindowThreadProcessId(target, nullptr);
+        auto const thread = threads.find(id);
+        if (thread == threads.end()) return;
+        auto const handle = thread->second.get();
+        if (SuspendThread(handle) == static_cast<DWORD>(-1)) return;
+        CONTEXT context{};
+        context.ContextFlags = CONTEXT_DEBUG_REGISTERS;
+        if (GetThreadContext(handle, &context)) {
+            SetRegisters(context);
+            SetThreadContext(handle, &context);
+        }
+        ResumeThread(handle);
     }
 
     DWORD Exception(DWORD id, EXCEPTION_DEBUG_INFO const& info)
@@ -563,6 +581,12 @@ private:
         nextRecoveryCheck = now + 500ms;
         if (handoff->closing) {
             if (now >= closeDeadline) {
+                // Discord Development can hide in the tray in response to WM_CLOSE.
+                auto const quitInTray = std::exchange(handoff->quitInTray, {});
+                if (quitInTray && handoff->canRestart() && quitInTray()) {
+                    closeDeadline = now + 3s;
+                    return;
+                }
                 handoff->closing = false;
                 handoff = nullptr;
             }
@@ -607,6 +631,7 @@ private:
             WindowSearch visible{pid, nullptr, true};
             EnumWindows(FindWindowForPid, reinterpret_cast<LPARAM>(&visible));
             if (visible.window && !IsIconic(visible.window)) {
+                RefreshWindowThread(visible.window);
                 effects.Submit(visible.window, std::nullopt, true);
                 ++startupPaints;
             }

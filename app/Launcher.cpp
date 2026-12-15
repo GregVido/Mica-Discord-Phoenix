@@ -501,16 +501,27 @@ void EnsureDiscordMonitor()
 
 namespace {
 
-HandoffRecovery RecoverAfterSwitch(DiscordChannel channel, Running const& running, HANDLE stopped)
+HandoffRecovery RecoverLateStartup(DiscordChannel channel, Running const& running, HANDLE stopped)
 {
     auto const version = running.build.image.parent_path().filename().native().substr(8);
     winrt::handle process{OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, running.pid)};
     FILETIME created{}, exited{}, kernel{}, user{};
     if (!process || !GetProcessTimes(process.get(), &created, &exited, &kernel, &user)) return {};
-    return {[channel, stopped, version, created = FileTimeTicks(created)] {
+    auto const startedAt = FileTimeTicks(created);
+    HandoffRecovery recovery;
+    recovery.canRestart = [channel, stopped, version, startedAt] {
         return WaitForSingleObject(stopped, 0) == WAIT_TIMEOUT && DirectLaunchEnabled() &&
-               EnabledChannels().at(static_cast<size_t>(channel)) && PhoenixBootStable(channel, version, created) == true;
-    }};
+               EnabledChannels().at(static_cast<size_t>(channel)) && PhoenixBootStable(channel, version, startedAt) == true;
+    };
+    if (channel == DiscordChannel::Development) {
+        recovery.quitInTray = [pid = running.pid, startedAt] {
+            winrt::handle target{OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, FALSE, pid)};
+            FILETIME started{}, exited{}, kernel{}, user{};
+            return target && GetProcessTimes(target.get(), &started, &exited, &kernel, &user) &&
+                   FileTimeTicks(started) == startedAt && !HasVisibleWindow(pid) && TerminateProcess(target.get(), 0);
+        };
+    }
+    return recovery;
 }
 
 void WatchChannel(DiscordChannel channel, HANDLE stopped)
@@ -574,8 +585,8 @@ void WatchChannel(DiscordChannel channel, HANDLE stopped)
             } catch (std::exception const&) {}
         }
         HandoffRecovery handoff;
-        if (detected.HasPalette() && lastClassicSeen >= now - 15s) {
-            handoff = RecoverAfterSwitch(channel, running, stopped);
+        if (detected.HasPalette() && (channel == DiscordChannel::Development || lastClassicSeen >= now - 15s)) {
+            handoff = RecoverLateStartup(channel, running, stopped);
         }
         auto const failed = Render(channel, running.build, running.pid, detected, handoff.canRestart ? &handoff : nullptr) != 0;
         if (failed && (running.pid != retryPid || retries < 2)) {

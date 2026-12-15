@@ -33,6 +33,29 @@ constexpr uint8_t SkipPrefix[]{0x44, 0x8B, 0x8D, 0x30, 0x04, 0x00, 0x00, 0x44, 0
                                0x48, 0x89, 0x7C, 0x24, 0x20, 0x48, 0x8D, 0x8D, 0xC0, 0x01, 0x00, 0x00,
                                0x48, 0x89, 0xDA, 0x45, 0x89, 0xF0, 0xE8};
 
+// The newer gpui_renderer_d3d11 build wraps frame preparation in a separate function.
+// Its renderer and scene moved their fields, but the quad format is unchanged.
+constexpr auto D3D11DrawPattern =
+    "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC B8 04 00 00 48 8D AC 24 80 00 00 00 "
+    "66 0F 7F BD 20 04 00 00 66 0F 7F B5 10 04 00 00 48 C7 85 08 04 00 00 FE FF FF FF "
+    "48 83 B9 50 15 00 00 00 0F 84 ?? ?? ?? ?? 44 89 C3 48 89 D7 48 89 CE "
+    "48 8B 91 30 04 00 00 48 8B 81 38 04 00 00";
+constexpr auto D3D11PreparePattern =
+    "55 56 57 53 48 83 EC 68 48 8D 6C 24 60 48 C7 45 00 FE FF FF FF "
+    "48 89 D7 48 89 CE C6 82 B8 0A 00 00 00 48 8B 9A B0 11 00 00 "
+    "48 89 D1 4C 89 C2 45 89 C8 E8 ?? ?? ?? ?? 48 3B 9F B0 11 00 00 0F 95 C1 0A 8F B8 0A 00 00";
+constexpr auto D3D11RestorePattern =
+    "90 80 7D E0 01 75 ?? 48 8B 45 E8 48 89 45 F0 48 8D 45 F0 48 89 45 D0 "
+    "48 8D 05 ?? ?? ?? ?? 48 89 45 D8 48 8D 0D ?? ?? ?? ?? 48 8D 15 ?? ?? ?? ?? "
+    "4C 8D 45 D0 41 B9 01 00 00 00 E8 ?? ?? ?? ?? 90 48 8D 4D F0 E8 ?? ?? ?? ?? 90 48 8B 7D F8";
+constexpr auto D3D11WindowPattern =
+    "E8 ?? ?? ?? ?? 48 83 BD 30 03 00 00 FF 0F 84 ?? ?? ?? ?? "
+    "0F 10 85 80 03 00 00 0F 29 85 60 01 00 00 0F 10 85 70 03 00 00 0F 29 85 50 01 00 00";
+constexpr uint8_t D3D11SkipPrefix[]{
+    0x44, 0x8B, 0xBD, 0x50, 0x04, 0x00, 0x00, 0x44, 0x88, 0x64, 0x24, 0x28, 0x48, 0x89, 0x7C, 0x24,
+    0x20, 0x48, 0x8D, 0x4D, 0xB0, 0x48, 0x89, 0xDA, 0x45, 0x89, 0xF0, 0x45, 0x89, 0xF9, 0xE8,
+};
+
 template <typename T>
 bool Read(std::span<const uint8_t> bytes, size_t position, T& result)
 {
@@ -155,23 +178,40 @@ PhoenixLayout FindPhoenixLayout(std::filesystem::path const& path)
         return found == std::string_view::npos ? 0 : textSection.VirtualAddress + static_cast<uint32_t>(found);
     };
 
-    PhoenixLayout layout{nt.FileHeader.TimeDateStamp, nt.OptionalHeader.SizeOfImage};
-    layout.draw = rva(DrawPattern);
-    layout.prepare = rva(PreparePattern);
-    layout.restore = rva(RestorePattern);
-    if (auto const window = rva(WindowPattern)) {
+    auto const relativeTarget = [&](uint32_t operand) -> uint32_t {
         int32_t displacement{};
-        Read(code, window - textSection.VirtualAddress + 15, displacement);
-        auto const destination = static_cast<int64_t>(window) + 19 + displacement;
-        auto const inText = destination - textSection.VirtualAddress;
-        if (inText >= 0 && static_cast<size_t>(inText) <= code.size() - sizeof(SkipPrefix) &&
-            std::memcmp(code.data() + inText, SkipPrefix, sizeof(SkipPrefix)) == 0 &&
-            unwindSection.SizeOfRawData && SameFunction(bytes, unwindSection, unwind, window, static_cast<uint32_t>(destination))) {
+        if (operand < textSection.VirtualAddress || !Read(code, operand - textSection.VirtualAddress, displacement)) return 0;
+        auto const target = static_cast<int64_t>(operand) + 4 + displacement;
+        if (target < textSection.VirtualAddress || static_cast<size_t>(target - textSection.VirtualAddress) >= code.size()) return 0;
+        return static_cast<uint32_t>(target);
+    };
+    auto const match = [&](std::string_view draw, std::string_view prepare, std::string_view restore,
+                           std::string_view windowPattern, std::span<uint8_t const> skip,
+                           uint32_t hwndOffset, uint32_t sceneOffset, uint32_t frameHostOffset) {
+        PhoenixLayout layout{nt.FileHeader.TimeDateStamp, nt.OptionalHeader.SizeOfImage};
+        layout.draw = rva(draw);
+        layout.prepare = rva(prepare);
+        layout.restore = rva(restore);
+        if (!layout.draw || !layout.prepare || layout.restore < textSection.VirtualAddress + 5 ||
+            code[layout.restore - textSection.VirtualAddress - 5] != 0xE8 ||
+            relativeTarget(layout.restore - 4) != layout.prepare) return PhoenixLayout{};
+        layout.rendererWindowOffset = hwndOffset;
+        layout.sceneQuadsOffset = sceneOffset;
+        auto const window = rva(windowPattern);
+        auto const destination = window ? relativeTarget(window + 15) : 0;
+        if (destination && skip.size() <= code.size() - (destination - textSection.VirtualAddress) &&
+            std::memcmp(code.data() + destination - textSection.VirtualAddress, skip.data(), skip.size()) == 0 &&
+            unwindSection.SizeOfRawData && SameFunction(bytes, unwindSection, unwind, window, destination)) {
             layout.windowEntry = window;
-            layout.withoutFrameHost = static_cast<uint32_t>(destination);
+            layout.withoutFrameHost = destination;
+            layout.frameHostOffset = frameHostOffset;
         }
-    }
-    return layout;
+        return layout;
+    };
+    if (auto layout = match(DrawPattern, PreparePattern, RestorePattern, WindowPattern,
+                            SkipPrefix, 0x1540, 0x6C8, 0x310); layout.HasPalette()) return layout;
+    return match(D3D11DrawPattern, D3D11PreparePattern, D3D11RestorePattern, D3D11WindowPattern,
+                 D3D11SkipPrefix, 0x1548, 0x6B0, 0x330);
 }
 
 }

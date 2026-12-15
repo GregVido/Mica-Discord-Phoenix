@@ -26,9 +26,6 @@ namespace {
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 
-constexpr uint32_t RendererWindow = 0x1540;
-constexpr uint32_t SceneQuadList = 0x6C8;
-constexpr uint32_t EmptyFrameHost = 0x310;
 constexpr uint32_t CompositionHwnd = 0x10;
 constexpr uint32_t CompositionTopmost = 0x18;
 constexpr UINT GpuiForceFrame = WM_USER + 5;
@@ -473,7 +470,7 @@ private:
         if (!TrackWindow(candidate, true)) return;
         translucent = lowerRoot && profile.material != Material::Solid && profile.hdr != HdrPolicy::Solid && !hdrProtected;
         if (translucent) {
-            auto const stackField = context.Rbp + EmptyFrameHost;
+            auto const stackField = context.Rbp + layout.frameHostOffset;
             auto const empty = UINT64_MAX;
             if (!Write(process.get(), stackField, empty)) winrt::throw_last_error();
             context.Rip = base + layout.withoutFrameHost;
@@ -498,7 +495,7 @@ private:
     {
         ++drawCalls;
         HWND target{};
-        if (!Read(process.get(), context.Rcx + RendererWindow, target)) return;
+        if (!Read(process.get(), context.Rcx + layout.rendererWindowOffset, target)) return;
         if (!TrackWindow(target)) return;
         renderer = context.Rcx;
         if (translucent) context.R8 = 2;
@@ -510,12 +507,13 @@ private:
         if (!context.R8) return;
         if (context.Rdx != renderer || !IsWindow(window)) {
             HWND target{};
-            if (!Read(process.get(), context.Rdx + RendererWindow, target) || !TrackWindow(target)) return;
+            if (!Read(process.get(), context.Rdx + layout.rendererWindowOffset, target) || !TrackWindow(target)) return;
             renderer = context.Rdx;
         }
         if (restoreAddress) Restore();
         struct QuadList { uintptr_t address; size_t length; } list{};
-        if (!Read(process.get(), context.R8 + SceneQuadList, list) || !list.address || !list.length || list.length > 4096) return;
+        if (!Read(process.get(), context.R8 + layout.sceneQuadsOffset, list) ||
+            !list.address || !list.length || list.length > 4096) return;
         original.resize(list.length);
         auto const bytes = original.size() * sizeof(SceneQuad);
         SIZE_T read{};

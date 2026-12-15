@@ -212,10 +212,18 @@ std::optional<bool> PhoenixBootStable(path const& marker, std::wstring_view vers
         if (started < processStart - 1000) return std::nullopt;
         auto const attempts = data.GetNamedNumber(L"attempts", -1);
         if (attempts < 0) return std::nullopt;
-        return attempts == 0;
+        return attempts == 0 && data.GetNamedBoolean(L"stable", true);
     } catch (winrt::hresult_error const&) {
         return std::nullopt;
     }
+}
+
+std::optional<bool> PhoenixBootStable(DiscordChannel channel, std::wstring_view version, uint64_t created)
+{
+    auto const root = DiscordRoot(channel);
+    auto const data = path(root.native() + L"-PhoenixData");
+    if (auto const stable = PhoenixBootStable(data / L"boot-state", version, created)) return stable;
+    return PhoenixBootStable(root / L"phoenix" / L"boot-state", version, created);
 }
 
 void WaitForPhoenixStartup(DiscordChannel channel)
@@ -228,10 +236,9 @@ void WaitForPhoenixStartup(DiscordChannel channel)
     if (!GetProcessTimes(process.get(), &created, &exited, &kernel, &user)) return;
     auto const start = FileTimeTicks(created);
     auto const version = running.build.image.parent_path().filename().native().substr(8);
-    auto const marker = DiscordRoot(channel) / L"phoenix" / L"boot-state";
     // The marker is owned by Discord. A healthy start resets its attempt count to zero.
     while (WaitForSingleObject(process.get(), 0) == WAIT_TIMEOUT) {
-        auto const stable = PhoenixBootStable(marker, version, start);
+        auto const stable = PhoenixBootStable(channel, version, start);
         if (stable == true) return;
         FILETIME now{};
         GetSystemTimeAsFileTime(&now);
@@ -497,13 +504,12 @@ namespace {
 HandoffRecovery RecoverAfterSwitch(DiscordChannel channel, Running const& running, HANDLE stopped)
 {
     auto const version = running.build.image.parent_path().filename().native().substr(8);
-    auto const marker = DiscordRoot(channel) / L"phoenix" / L"boot-state";
     winrt::handle process{OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, running.pid)};
     FILETIME created{}, exited{}, kernel{}, user{};
     if (!process || !GetProcessTimes(process.get(), &created, &exited, &kernel, &user)) return {};
-    return {[channel, stopped, marker, version, created = FileTimeTicks(created)] {
+    return {[channel, stopped, version, created = FileTimeTicks(created)] {
         return WaitForSingleObject(stopped, 0) == WAIT_TIMEOUT && DirectLaunchEnabled() &&
-               EnabledChannels().at(static_cast<size_t>(channel)) && PhoenixBootStable(marker, version, created) == true;
+               EnabledChannels().at(static_cast<size_t>(channel)) && PhoenixBootStable(channel, version, created) == true;
     }};
 }
 

@@ -48,7 +48,7 @@ For a registered client, switching from Electron back to Phoenix in Discord’s 
 
 ## Discord compatibility
 
-Mica checks the rendering layout of the installed Discord build. Compatible builds can keep their colors and backdrops when a Discord update moves the renderer inside the executable. Acrylic and the native palette have been tested with **Discord Phoenix 2.0.101321 x64**. A read-only check of **Canary 2.0.101582** found a different renderer layout. Classic clients and incompatible Phoenix builds use **Window effects only**, where Discord's panels may stay opaque. Private renderer changes may need a Mica update.
+Mica checks the rendering layout of the installed Discord build. The native palette and Acrylic work on **Discord Phoenix Stable 2.0.101321 x64** and **Development 2.0.101686 x64**. If Discord changes its renderer, Mica may need an update. Classic clients and unrecognized Phoenix builds use **Window effects only**, where Discord's panels may stay opaque.
 
 ## Updates
 

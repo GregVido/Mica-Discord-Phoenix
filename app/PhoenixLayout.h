@@ -15,7 +15,10 @@ struct PhoenixLayout {
     uint32_t draw{};
     uint32_t prepare{};
     uint32_t restore{};
-    bool HasPalette() const { return draw && prepare && restore; }
+    uint32_t rendererWindowOffset{};
+    uint32_t sceneQuadsOffset{};
+    uint32_t frameHostOffset{};
+    bool HasPalette() const { return draw && prepare && restore && rendererWindowOffset && sceneQuadsOffset; }
 };
 
 size_t FindUniquePattern(std::span<const uint8_t> bytes, std::string_view pattern);

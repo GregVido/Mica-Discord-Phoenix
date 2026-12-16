@@ -49,9 +49,9 @@ inline bool RefreshCachedTiles(HWND window)
 inline bool RequestRepaint(HWND window, PaintRequest request, bool popupVisible)
 {
     if (request == PaintRequest::None || IsIconic(window)) return false;
-    // Recheck immediately before the cache reset. A menu can open while
-    // the request waits for the worker. A simple paint preserves the menu.
-    bool const complete = request == PaintRequest::Frame ||
+    // Resizing the swap chain between Home frames can leave a black frame
+    // when a tooltip fades. Only an explicit theme edit needs a tile reset.
+    bool const complete = request != PaintRequest::Preview ||
                           (!popupVisible && CanRefreshTiles(window) && RefreshCachedTiles(window));
     PostMessageW(window, GpuiForceFrame, 0, 0);
     RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_INTERNALPAINT | RDW_NOERASE);

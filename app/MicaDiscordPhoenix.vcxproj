@@ -37,7 +37,7 @@
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
-      <AdditionalDependencies>windowsapp.lib;shell32.lib;ole32.lib;dxgi.lib;dcomp.lib;dwmapi.lib;gdiplus.lib;gdi32.lib;shlwapi.lib;crypt32.lib;oleaut32.lib;uiautomationcore.lib;onecore.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>windowsapp.lib;shell32.lib;ole32.lib;dxgi.lib;dcomp.lib;d3d11.lib;windowscodecs.lib;dwmapi.lib;gdiplus.lib;gdi32.lib;shlwapi.lib;crypt32.lib;oleaut32.lib;uiautomationcore.lib;onecore.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
@@ -46,6 +46,8 @@
     <ClCompile Include="Main.cpp" />
     <ClCompile Include="Launcher.cpp" />
     <ClCompile Include="HomeIcon.cpp" />
+    <ClCompile Include="BackgroundAsset.cpp" />
+    <ClCompile Include="BackgroundLayer.cpp" />
     <ClCompile Include="Profile.cpp" />
     <ClCompile Include="PhoenixLayout.cpp" />
     <ClCompile Include="PhoenixRenderer.cpp" />
@@ -53,6 +55,8 @@
     <ClCompile Include="Updates.cpp" />
     <ClInclude Include="Launcher.h" />
     <ClInclude Include="HomeIcon.h" />
+    <ClInclude Include="BackgroundAsset.h" />
+    <ClInclude Include="BackgroundLayer.h" />
     <ClInclude Include="Motion.h" />
     <ClInclude Include="Profile.h" />
     <ClInclude Include="PhoenixLayout.h" />

@@ -1,4 +1,5 @@
 #include "PhoenixRenderer.h"
+#include "BackgroundLayer.h"
 #include "HomeIcon.h"
 #include "Launcher.h"
 #include "PhoenixLayout.h"
@@ -786,6 +787,8 @@ private:
         }
         // Decode only outside the frame pass. Static pictures need no timer.
         bool const loaded = homeImage.Update(profile.homeIcon, now, false);
+        background.Update(translucent && lowerHidden && colored && IsWindow(window) ? window : nullptr, profile.background);
+        if (background.TakeError()) status(L"The background could not be displayed. Choose the image again.");
         if (!IsWindow(window)) return;
         refreshPending = effects.TakeDeferredPreview() || loaded || refreshPending;
         if (refreshPending && !popupVisible && !IsIconic(window) && CanRefreshTiles(window)) {
@@ -849,6 +852,7 @@ private:
     RenderStatus const& status;
     HandoffRecovery* handoff;
     WindowEffects effects;
+    BackgroundLayer background;
     HomeImageFrames homeImage{AppData() / L"icons"};
     HomeImageSurface imageSurface;
     uintptr_t base{}, lowerRoot{}, renderer{}, restoreAddress{};

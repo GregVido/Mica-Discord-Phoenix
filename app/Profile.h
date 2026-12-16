@@ -76,6 +76,12 @@ struct HomeIconStyle {
     bool operator==(HomeIconStyle const&) const = default;
 };
 
+struct BackgroundStyle {
+    std::array<wchar_t, 32> asset{};
+    uint32_t opacity{85};
+    bool operator==(BackgroundStyle const&) const = default;
+};
+
 struct Profile {
     Material material{Material::Acrylic};
     HdrPolicy hdr{HdrPolicy::Automatic};
@@ -84,6 +90,7 @@ struct Profile {
     std::array<PaletteEntry, AreaCount> palette = Ember.palette;
     FrameStyle frame;
     HomeIconStyle homeIcon{HomeIconMode::Flame, Ember.flame};
+    BackgroundStyle background;
     constexpr bool MatchesPreset(PalettePreset const& preset) const
     {
         return palette == preset.palette && homeIcon.mode == HomeIconMode::Flame && homeIcon.rgb == preset.flame;

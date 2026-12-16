@@ -27,9 +27,9 @@ SceneColor ToSceneColor(PaletteEntry style)
     return color;
 }
 
-bool Dark(SceneQuad const& quad)
+bool Dark(SceneQuad const& quad, float minimumAlpha = .02f)
 {
-    return quad.tag == 0 && quad.color.alpha > 0.02f && quad.color.alpha <= 1.0f &&
+    return quad.tag == 0 && quad.color.alpha > minimumAlpha && quad.color.alpha <= 1.0f &&
            quad.color.saturation >= 0.0f && quad.color.saturation <= 0.28f &&
            quad.color.lightness >= 0.0f && quad.color.lightness < 0.23f;
 }
@@ -363,7 +363,8 @@ bool TintScene(std::span<SceneQuad> quads, Profile const& profile, float scale, 
     float title = 32 * scale;
     for (auto const& quad : quads.subspan(1)) {
         auto const& bounds = quad.bounds;
-        if (Dark(quad) && bounds.x >= 40 * scale && bounds.x <= 112 * scale && bounds.y <= 55 * scale &&
+        if (quad.order == quads.front().order && Dark(quad) &&
+            bounds.x >= 40 * scale && bounds.x <= 112 * scale && bounds.y <= 55 * scale &&
             bounds.width >= 135 * scale && bounds.width <= 440 * scale && bounds.height >= size.height * 0.57f) {
             rail = bounds.x;
             navigation = bounds.x + bounds.width;
@@ -385,7 +386,8 @@ bool TintScene(std::span<SceneQuad> quads, Profile const& profile, float scale, 
     for (size_t i = 0; i < quads.size(); ++i) {
         auto& quad = quads[i];
         if (tintAccent && TintDiscordAccent(quad, colors[DiscordAccent], keepAccentColor)) continue;
-        if (!Dark(quad)) continue;
+        bool const floating = quad.order > quads.front().order;
+        if (!Dark(quad, floating ? 0.f : .02f)) continue;
         if (i == fullProfile || (popout && i >= *popout && i < *popout + RoundedPanelQuads)) {
             quad.color = colors[ProfileCard];
             continue;
@@ -400,8 +402,8 @@ bool TintScene(std::span<SceneQuad> quads, Profile const& profile, float scale, 
             // Menus and server tooltips are drawn over the normal panels.
             // A tall menu can have the same dimensions as the channel list.
             // Preserve its native fade, including the first frame of a hover.
-            bool const floating = quad.order > quads.front().order;
-            bool const tooltip = bounds.width >= 32 * scale && std::abs(bounds.x - (rail - 4 * scale)) <= 3 * scale &&
+            // A tooltip can slide several pixels sideways while it fades.
+            bool const tooltip = bounds.width >= 32 * scale && std::abs(bounds.x - (rail - 4 * scale)) <= 8 * scale &&
                                  bounds.height >= 24 * scale && bounds.height <= 96 * scale;
             bool const menu = bounds.width >= 120 * scale && bounds.width <= 480 * scale &&
                               bounds.height >= 38 * scale && quad.color.lightness >= .16f &&
@@ -416,8 +418,9 @@ bool TintScene(std::span<SceneQuad> quads, Profile const& profile, float scale, 
             auto const area = Classify(quad.bounds, size, rail, navigation, title, scale);
             if (area == AreaCount) continue;
             auto color = colors[area];
-            if (area == Controls && bounds.x + bounds.width <= rail && bounds.height <= 56 * scale)
+            if (area == Controls && (floating || (bounds.x + bounds.width <= rail && bounds.height <= 56 * scale)))
                 color.alpha *= quad.color.alpha;
+            else if (floating && quad.color.alpha <= .02f) continue;
             if (area == Chat && profile.protectChatText && quad.order == quads[0].order &&
                 std::abs(bounds.x - navigation) <= 5 * scale && bounds.y <= title + 58 * scale &&
                 bounds.height >= size.height * .55f) {

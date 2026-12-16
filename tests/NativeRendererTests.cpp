@@ -1,6 +1,8 @@
 #include "../app/PhoenixLayout.h"
 #include "../app/PhoenixScene.h"
 #include "../app/HomeIcon.h"
+#include "../app/BackgroundAsset.h"
+#include "../app/BackgroundLayer.h"
 #include "../app/WindowRepaint.h"
 
 #include <windows.h>
@@ -35,9 +37,9 @@ void TestAnimationRepaint()
     SetWindowLongPtrW(window, GWLP_USERDATA, 0); // Ignore initial layout.
     bool requested = true;
     using mica::PaintRequest;
-    for (auto paint : {PaintRequest::Frame, PaintRequest::Animation, PaintRequest::Preview}) {
-        bool const complete = mica::RequestRepaint(window, paint, true);
-        Check(complete == (paint == PaintRequest::Frame), "An open popup defers cache resets, including live previews");
+    auto verifyPaint = [&](PaintRequest paint, bool popup) {
+        bool const complete = mica::RequestRepaint(window, paint, popup);
+        Check(complete == (paint != PaintRequest::Preview), "Only a live preview can need a deferred reset");
         // A hidden window can suppress WM_PAINT. The frame request must still be queued.
         MSG msg{};
         if (!PeekMessageW(&msg, window, mica::GpuiForceFrame, mica::GpuiForceFrame, PM_REMOVE)) requested = false;
@@ -46,12 +48,27 @@ void TestAnimationRepaint()
         }
         GetUpdateRect(window, nullptr, TRUE); // Deliver any pending background erase.
         ValidateRect(window, nullptr);
+    };
+    for (bool popup : {false, true}) {
+        verifyPaint(PaintRequest::Frame, popup);
+        verifyPaint(PaintRequest::Animation, popup);
     }
+    verifyPaint(PaintRequest::Preview, true);
     bool const disturbed = GetWindowLongPtrW(window, GWLP_USERDATA) != 0;
     DestroyWindow(window);
     UnregisterClassW(type.lpszClassName, type.hInstance);
     Check(requested, "Each repaint must request a frame");
-    Check(!disturbed, "A popup must prevent resizes and background erasure");
+    Check(!disturbed, "Animation frames and open popups must never resize or erase the client");
+}
+
+void TestBackgroundPlacement()
+{
+    auto wide = mica::CenterBackground(3840, 2160, 1080, 1080);
+    Check(wide.scale == .5f && wide.x == -420 && wide.y == 0, "Wide photos must crop evenly on both sides");
+    auto tall = mica::CenterBackground(800, 1200, 1600, 800);
+    Check(tall.scale == 2 && tall.x == 0 && tall.y == -800, "Portrait photos must crop evenly at top and bottom");
+    auto same = mica::CenterBackground(3840, 2160, 1920, 1080);
+    Check(same.scale == .5f && same.x == 0 && same.y == 0, "Matching ratios must fill the client without cropping");
 }
 
 void TestRelocatedSignatures()
@@ -105,8 +122,9 @@ void TestMenusAndServerHover()
     Check(mica::TintScene(normal, profile, 1, false, &popup) && !popup,
           "A normal sidebar must not count as a floating menu");
     for (auto panel : {quad({36, 88, 224, 577}, 2), quad({485, 407, 230, 228}, 3),
-                       quad({68, 139, 106, 36}, 2, .155f)}) {
-        for (float alpha : {1.f, .1f}) {
+                       quad({64, 139, 106, 36}, 2, .155f), quad({68, 139, 106, 36}, 2, .155f),
+                       quad({72, 139, 106, 36}, 2, .155f)}) {
+        for (float alpha : {1.f, .1f, .03f, .01f}) {
             std::array scene{root, sidebar, panel};
             auto& color = scene.back().color;
             color.alpha = alpha;
@@ -121,6 +139,15 @@ void TestMenusAndServerHover()
     Check(mica::TintScene(hover, profile, 1, false, &popup) && !popup &&
           std::abs(hover.back().color.alpha - .04f) < .00001f,
           "A server hover must scale the control opacity without opening a popup");
+    std::array sliding{root, sidebar, quad({79, 139, 106, 36}, 2, .155f)};
+    sliding.back().color.alpha = .03f;
+    Check(mica::TintScene(sliding, profile, 1, false, &popup) &&
+          std::abs(sliding.back().color.alpha - .012f) < .00001f,
+          "A floating control crossing the tooltip boundary must never jump to full opacity");
+    std::array menu{root, root, root, quad({56, 42, 224, 577}, 2)};
+    Check(mica::TintScene(menu, profile, 1, false, &popup) && popup &&
+          menu[2].bounds.width == 72 && menu[2].bounds.y == 32,
+          "A tall floating menu must not change the size of the rail or title bar");
 }
 
 void TestDiscordAccent()
@@ -474,11 +501,16 @@ void TestThemes()
         std::filesystem::path exported = root / L"export.json";
         std::filesystem::path legacy = root / L"legacy.json";
         std::filesystem::path assets = root / L"icons";
-        std::filesystem::path importedAssets = root / L"imported";
-        std::filesystem::path originalIcon, importedIcon;
+        std::filesystem::path backgrounds = root / L"backgrounds";
+        std::filesystem::path destination = root / L"imported";
+        std::filesystem::path importedAssets = destination / L"icons";
+        std::filesystem::path importedBackgrounds = destination / L"backgrounds";
+        std::filesystem::path originalIcon, importedIcon, originalBackground, importedBackground;
         ~Scratch() {
             std::error_code ignore;
-            for (auto const& file : {originalIcon, importedIcon, assets, importedAssets, library, startup, exported, legacy, root}) {
+            for (auto const& file : {originalIcon, importedIcon, originalBackground, importedBackground,
+                                     assets, backgrounds, importedAssets, importedBackgrounds, destination,
+                                     library, startup, exported, legacy, root}) {
                 std::filesystem::remove(file, ignore);
             }
         }
@@ -546,6 +578,8 @@ void TestThemes()
     Check(imported.profile.palette[mica::Shadows] == mica::DefaultShadows,
           "An earlier theme must start without the dark edge artifacts");
     Check(imported.profile.homeIcon == mica::HomeIconStyle{}, "An earlier theme must keep Discord's original icon");
+    Check(!mica::HasBackground(imported.profile.background) && !mica::HasBackground(fresh.background),
+          "Existing themes and new profiles start without a background image");
 
     auto const legacy = mica::LoadStartupProfile(scratch.legacy);
     Check(!legacy.activeTheme && legacy.SelectedIndex({imported}) == 0,
@@ -609,19 +643,56 @@ void TestThemes()
     Check(frames.Update({}, start, false) && frames.Pixels().empty(), "Switching back to Discord releases the image");
     std::filesystem::remove(scratch.originalIcon);
     Check(!frames.Update(animated, start, true) && frames.Pixels().empty(), "A missing asset never reuses a stale frame");
+
+    // One 24-bit BMP pixel and its row padding, independent of local photos.
+    constexpr uint8_t bmp[]{
+        'B', 'M', 58, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0,
+        40, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 24, 0,
+        0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0x5A, 0x98, 0xFF, 0,
+    };
+    bool invalidRejected{};
+    try { mica::StoreBackground(scratch.backgrounds, std::span{bmp}.first(14)); }
+    catch (winrt::hresult_error const&) { invalidRejected = true; }
+    Check(invalidRejected, "A truncated background must be rejected before it reaches the renderer");
+    profile.background = mica::StoreBackground(scratch.backgrounds, bmp);
+    profile.background.opacity = 37;
+    scratch.originalBackground = mica::BackgroundAssetPath(scratch.backgrounds, profile.background);
+    mica::SaveProfile(scratch.startup, profile, L"Wallpaper");
+    Check(mica::LoadStartupProfile(scratch.startup).profile == profile &&
+          mica::LoadProfile(scratch.startup) == profile, "Startup must preserve the background and its opacity");
+    Check(!mica::HasBackground(mica::ImportTheme(scratch.startup, scratch.importedAssets).profile.background),
+          "Importing a raw profile must not resolve another user's local image ID");
+
     profile.homeIcon = mica::StoreIcon(scratch.assets, gif);
     scratch.originalIcon = mica::IconAssetPath(scratch.assets, profile.homeIcon);
-    mica::ExportTheme(scratch.exported, {L"Custom icon", profile}, scratch.assets);
+    mica::ExportTheme(scratch.exported, {L"Custom icon and background", profile}, scratch.assets);
     std::filesystem::remove(scratch.originalIcon);
+    std::filesystem::remove(scratch.originalBackground);
+    bool missingRejected{};
+    try { mica::ReadBackgroundBytes(scratch.originalBackground); }
+    catch (winrt::hresult_error const&) { missingRejected = true; }
+    Check(missingRejected, "A missing background must not be read as an empty image");
     auto shared = mica::ImportTheme(scratch.exported, scratch.importedAssets);
     scratch.importedIcon = mica::IconAssetPath(scratch.importedAssets, shared.profile.homeIcon);
+    scratch.importedBackground = mica::BackgroundAssetPath(scratch.importedBackgrounds, shared.profile.background);
+    Check(mica::ReadBackgroundBytes(scratch.importedBackground) == std::vector<uint8_t>(std::begin(bmp), std::end(bmp)),
+          "An exported background must be portable even when the original file has been deleted");
     Check(mica::ReadIconBytes(scratch.importedIcon) == std::vector<uint8_t>(std::begin(gif), std::end(gif)),
           "A custom theme must carry its image independently of the original file");
     profile.homeIcon.asset = shared.profile.homeIcon.asset;
-    Check(shared.profile == profile, "Exporting the icon must preserve the rest of the theme");
+    profile.background.asset = shared.profile.background.asset;
+    Check(shared.profile == profile, "Exporting both images must preserve the rest of the theme");
     choices.back() = shared;
     select(choices.back());
-    mica::SaveThemes(scratch.library, renamed, {});
+    mica::SaveThemes(scratch.library, renamed, choices);
+    Check(mica::LoadThemes(scratch.library) == choices, "Library themes must retain the background reference");
+    auto const savedLibrary = choices;
+    choices.back().profile.background = {};
+    select(choices.back());
+    Check(!mica::HasBackground(mica::LoadProfile(scratch.startup).background) &&
+          std::filesystem::exists(scratch.importedBackground), "Clearing a background must leave shared assets intact");
+    mica::SaveThemes(scratch.library, savedLibrary, {});
     Check(mica::LoadThemes(scratch.library).empty(), "Deleting the last theme must leave an empty library");
 }
 
@@ -632,6 +703,7 @@ int main()
     try {
         winrt::init_apartment();
         TestAnimationRepaint();
+        TestBackgroundPlacement();
         TestRelocatedSignatures();
         TestPalette();
         TestMenusAndServerHover();

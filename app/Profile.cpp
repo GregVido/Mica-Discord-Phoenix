@@ -1,4 +1,5 @@
 #include "Profile.h"
+#include "BackgroundAsset.h"
 #include "HomeIcon.h"
 
 #include <windows.h>
@@ -28,9 +29,9 @@ namespace {
 
 using namespace winrt;
 using namespace Windows::Data::Json;
-// The shared packet embeds Profile, so palette changes require a new mapping and lock.
-constexpr auto MapName = L"Local\\MicaDiscordPhoenix.LiveProfile.7";
-constexpr auto LockName = L"Local\\MicaDiscordPhoenix.LiveProfileLock.7";
+// The shared packet embeds Profile, so layout changes require a new mapping and lock.
+constexpr auto MapName = L"Local\\MicaDiscordPhoenix.LiveProfile.8";
+constexpr auto LockName = L"Local\\MicaDiscordPhoenix.LiveProfileLock.8";
 constexpr auto ThemeFormat = L"mica-discord-phoenix-theme";
 constexpr size_t MaxThemes = 128;
 constexpr std::array Keys{L"Window", L"Title", L"Servers", L"Channels", L"Chat", L"Members", L"Composer", L"Account", L"Controls", L"ProfileCard", L"DiscordAccent", L"Shadows"};
@@ -106,10 +107,14 @@ namespace {
 
 JsonObject ReadDocument(std::filesystem::path const& path, size_t maxBytes = 1024 * 1024)
 {
-    if (std::filesystem::file_size(path) > maxBytes) throw hresult_error(E_INVALIDARG, L"This theme or profile file is too large.");
+    auto const size = std::filesystem::file_size(path);
+    if (size > maxBytes) throw hresult_error(E_INVALIDARG, L"This theme or profile file is too large.");
     std::ifstream input(path, std::ios::binary);
     if (!input) throw hresult_error(E_FAIL, L"The profile file could not be opened.");
-    std::string bytes((std::istreambuf_iterator<char>(input)), {});
+    std::string bytes(static_cast<size_t>(size), '\0');
+    if (!input.read(bytes.data(), static_cast<std::streamsize>(size))) {
+        throw hresult_error(E_FAIL, L"The profile file could not be read.");
+    }
     if (bytes.starts_with("\xef\xbb\xbf")) bytes.erase(0, 3);
     JsonObject result{nullptr};
     if (!JsonObject::TryParse(to_hstring(bytes), result)) throw hresult_error(E_INVALIDARG, L"This file does not contain a valid JSON profile.");
@@ -143,6 +148,12 @@ Profile DecodeProfile(JsonObject const& document)
     auto const asset = icon.GetNamedString(L"asset", L"");
     if (ValidIconAsset(asset)) std::ranges::copy(asset, profile.homeIcon.asset.begin());
 
+    auto const background = document.GetNamedObject(L"background", JsonObject());
+    auto const picture = background.GetNamedString(L"asset", L"");
+    if (ValidIconAsset(picture)) std::ranges::copy(picture, profile.background.asset.begin());
+    auto const visibility = background.GetNamedNumber(L"opacity", profile.background.opacity);
+    profile.background.opacity = static_cast<uint32_t>(std::lround(std::clamp(visibility, 0.0, 100.0)));
+
     auto const areas = document.GetNamedObject(L"areas", JsonObject());
     for (size_t i = 0; i < Keys.size(); ++i) {
         auto& defaults = profile.palette[i];
@@ -174,6 +185,13 @@ JsonObject EncodeProfile(Profile const& profile)
     // The full 32-character ID has no trailing null for a borrowed HSTRING.
     if (ValidIconAsset(asset)) icon.SetNamedValue(L"asset", JsonValue::CreateStringValue(hstring(asset)));
     document.SetNamedValue(L"homeIcon", icon);
+    JsonObject background;
+    background.SetNamedValue(L"opacity", JsonValue::CreateNumberValue(std::min(profile.background.opacity, 100u)));
+    if (HasBackground(profile.background)) {
+        auto const& picture = profile.background.asset;
+        background.SetNamedValue(L"asset", JsonValue::CreateStringValue(hstring(picture.data(), static_cast<uint32_t>(picture.size()))));
+    }
+    document.SetNamedValue(L"background", background);
     JsonObject areas;
     for (size_t i = 0; i < Keys.size(); ++i) {
         JsonObject area;
@@ -311,46 +329,96 @@ void SaveThemes(std::filesystem::path const& path, std::vector<Theme> const& pre
     WriteDocument(path, document);
 }
 
+namespace {
+
+std::filesystem::path BackgroundDirectory(std::filesystem::path const& iconDirectory)
+{
+    if (iconDirectory.empty()) throw hresult_error(E_INVALIDARG, L"Choose a location for the theme's images.");
+    return iconDirectory.parent_path() / L"backgrounds";
+}
+
+std::vector<uint8_t> DecodeAttachment(hstring const& encoded, size_t limit)
+{
+    DWORD size{};
+    constexpr DWORD flags = CRYPT_STRING_BASE64 | CRYPT_STRING_STRICT;
+    if (encoded.empty() || !CryptStringToBinaryW(encoded.c_str(), encoded.size(), flags, nullptr, &size, nullptr, nullptr) ||
+        !size || size > limit) {
+        throw hresult_error(E_INVALIDARG, L"A theme image is missing, invalid or too large.");
+    }
+    std::vector<uint8_t> bytes(size);
+    if (!CryptStringToBinaryW(encoded.c_str(), encoded.size(), flags, bytes.data(), &size, nullptr, nullptr)) throw_last_error();
+    return bytes;
+}
+
+JsonValue EncodeAttachment(std::span<uint8_t const> bytes)
+{
+    auto const length = static_cast<DWORD>(bytes.size());
+    DWORD size{};
+    constexpr DWORD flags = CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF;
+    if (!CryptBinaryToStringW(bytes.data(), length, flags, nullptr, &size)) throw_last_error();
+    std::wstring encoded(size, L'\0');
+    if (!CryptBinaryToStringW(bytes.data(), length, flags, encoded.data(), &size)) throw_last_error();
+    encoded.resize(size);
+    return JsonValue::CreateStringValue(encoded);
+}
+
+}
+
 Theme ImportTheme(std::filesystem::path const& path, std::filesystem::path const& iconDirectory)
 {
-    auto const document = ReadDocument(path, 3 * 1024 * 1024);
+    // Reserve room for both base64 attachments plus the profile JSON.
+    constexpr auto maxThemeBytes = 1024 * 1024 + (MaxBackgroundBytes + MaxIconBytes + 4) / 3 * 4;
+    auto const document = ReadDocument(path, maxThemeBytes);
     if (document.GetNamedString(L"format", L"") == ThemeFormat && document.GetNamedNumber(L"version", 0) == 1) {
         auto theme = DecodeTheme(document);
-        if (theme.profile.homeIcon.mode == HomeIconMode::Image) {
-            auto const encoded = document.GetNamedString(L"iconImage", L"");
-            DWORD size{};
-            if (encoded.empty() || !CryptStringToBinaryW(encoded.c_str(), encoded.size(), CRYPT_STRING_BASE64 | CRYPT_STRING_STRICT,
-                                                        nullptr, &size, nullptr, nullptr) || !size || size > MaxIconBytes) {
-                throw hresult_error(E_INVALIDARG, L"The theme's custom icon is missing or invalid.");
+        // IDs belong to one local library. Imports must supply their own bytes.
+        auto& icon = theme.profile.homeIcon;
+        auto& background = theme.profile.background;
+        icon.asset = {};
+        std::filesystem::path importedBackground;
+        if (HasBackground(background) || document.HasKey(L"backgroundImage")) {
+            auto const bytes = DecodeAttachment(document.GetNamedString(L"backgroundImage", L""), MaxBackgroundBytes);
+            auto const directory = BackgroundDirectory(iconDirectory);
+            background.asset = StoreBackground(directory, bytes).asset;
+            importedBackground = BackgroundAssetPath(directory, background);
+        }
+        try {
+            if (icon.mode == HomeIconMode::Image) {
+                auto const bytes = DecodeAttachment(document.GetNamedString(L"iconImage", L""), MaxIconBytes);
+                icon.asset = StoreIcon(iconDirectory, bytes).asset;
             }
-            std::vector<uint8_t> bytes(size);
-            if (!CryptStringToBinaryW(encoded.c_str(), encoded.size(), CRYPT_STRING_BASE64 | CRYPT_STRING_STRICT,
-                                      bytes.data(), &size, nullptr, nullptr)) winrt::throw_last_error();
-            theme.profile.homeIcon.asset = StoreIcon(iconDirectory, bytes).asset;
+        } catch (...) {
+            std::error_code ignored;
+            if (!importedBackground.empty()) std::filesystem::remove(importedBackground, ignored);
+            throw;
         }
         return theme;
     }
     if (!document.HasKey(L"format") && document.HasKey(L"areas") && document.HasKey(L"backdrop")) {
-        return {ThemeName(path.stem().native().substr(0, 64)), DecodeProfile(document)};
+        auto profile = DecodeProfile(document);
+        profile.background.asset = {};
+        profile.homeIcon.asset = {};
+        if (profile.homeIcon.mode == HomeIconMode::Image) profile.homeIcon.mode = HomeIconMode::Discord;
+        return {ThemeName(path.stem().native().substr(0, 64)), profile};
     }
     throw hresult_error(E_INVALIDARG, L"Choose an exported Mica Discord Phoenix theme or a saved profile.");
 }
 
 void ExportTheme(std::filesystem::path const& path, Theme const& theme, std::filesystem::path const& iconDirectory)
 {
-    auto document = EncodeTheme(theme);
+    auto portable = theme;
+    portable.profile.homeIcon.asset = {};
+    portable.profile.background.asset = {};
+    auto document = EncodeTheme(portable);
     document.SetNamedValue(L"format", JsonValue::CreateStringValue(ThemeFormat));
     document.SetNamedValue(L"version", JsonValue::CreateNumberValue(1));
     if (theme.profile.homeIcon.mode == HomeIconMode::Image) {
         auto const bytes = ReadIconBytes(IconAssetPath(iconDirectory, theme.profile.homeIcon));
-        auto const length = static_cast<DWORD>(bytes.size());
-        DWORD size{};
-        constexpr DWORD flags = CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF;
-        if (!CryptBinaryToStringW(bytes.data(), length, flags, nullptr, &size)) winrt::throw_last_error();
-        std::wstring encoded(size, L'\0');
-        if (!CryptBinaryToStringW(bytes.data(), length, flags, encoded.data(), &size)) winrt::throw_last_error();
-        encoded.resize(size);
-        document.SetNamedValue(L"iconImage", JsonValue::CreateStringValue(encoded));
+        document.SetNamedValue(L"iconImage", EncodeAttachment(bytes));
+    }
+    if (HasBackground(theme.profile.background)) {
+        auto const file = BackgroundAssetPath(BackgroundDirectory(iconDirectory), theme.profile.background);
+        document.SetNamedValue(L"backgroundImage", EncodeAttachment(ReadBackgroundBytes(file)));
     }
     WriteDocument(path, document);
 }

@@ -1,3 +1,4 @@
+#include "BackgroundAsset.h"
 #include "Launcher.h"
 #include "Motion.h"
 #include "Profile.h"
@@ -25,6 +26,8 @@
 #include <winrt/Microsoft.UI.Xaml.XamlTypeInfo.h>
 #include <winrt/Microsoft.UI.Xaml.h>
 #include <winrt/Windows.Foundation.Collections.h>
+#include <winrt/Windows.Storage.h>
+#include <winrt/Windows.Storage.Streams.h>
 #include <winrt/Windows.UI.ViewManagement.h>
 
 #include <algorithm>
@@ -253,17 +256,24 @@ StackPanel PageHeading(hstring const& title, hstring const& subtitle)
     return content;
 }
 
-std::optional<std::filesystem::path> SelectFile(HWND owner, bool save, std::wstring name = {}, bool image = false)
+enum class FileKind { Theme, HomeIcon, Background };
+
+std::optional<std::filesystem::path> SelectFile(HWND owner, bool save, std::wstring name = {}, FileKind kind = FileKind::Theme)
 {
     auto dialog = winrt::create_instance<IFileDialog>(save ? CLSID_FileSaveDialog : CLSID_FileOpenDialog);
     FILEOPENDIALOGOPTIONS options{};
     check_hresult(dialog->GetOptions(&options));
     check_hresult(dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | (save ? FOS_OVERWRITEPROMPT : FOS_FILEMUSTEXIST)));
-    COMDLG_FILTERSPEC const type = image ? COMDLG_FILTERSPEC{L"Images (*.png, *.jpg, *.gif, *.bmp)", L"*.png;*.jpg;*.jpeg;*.gif;*.bmp"}
-                                        : COMDLG_FILTERSPEC{L"Mica theme (*.json)", L"*.json"};
+    COMDLG_FILTERSPEC type{L"Mica theme (*.json)", L"*.json"};
+    if (kind == FileKind::Background) {
+        type = {L"Background images (*.jpg, *.png, *.bmp)", L"*.jpg;*.jpeg;*.png;*.bmp"};
+        check_hresult(dialog->SetTitle(L"Choose a Discord background"));
+    } else if (kind == FileKind::HomeIcon) {
+        type = {L"Images (*.png, *.jpg, *.gif, *.bmp)", L"*.png;*.jpg;*.jpeg;*.gif;*.bmp"};
+        check_hresult(dialog->SetTitle(L"Choose a Discord Home icon"));
+    }
     check_hresult(dialog->SetFileTypes(1, &type));
-    if (image) check_hresult(dialog->SetTitle(L"Choose a Discord Home icon"));
-    else check_hresult(dialog->SetDefaultExtension(L"json"));
+    if (kind == FileKind::Theme) check_hresult(dialog->SetDefaultExtension(L"json"));
     if (save) {
         for (auto& ch : name) if (std::wstring_view(L"\\/:*?\"<>|").find(ch) != std::wstring_view::npos) ch = L'_';
         check_hresult(dialog->SetFileName((name + L".json").c_str()));
@@ -318,6 +328,13 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
     ComboBox homeIconMode;
     TextBlock homeIconHint;
     mica::HomeIconStyle homeIcon;
+    mica::BackgroundStyle wallpaper;
+    Media::ImageBrush wallpaperPreview;
+    TextBlock wallpaperPlaceholder;
+    TextBlock wallpaperHint;
+    Slider wallpaperOpacity;
+    TextBlock wallpaperPercentage;
+    Button removeWallpaper{nullptr};
     std::vector<mica::DiscordClient> clients;
     std::vector<mica::Theme> themes;
     int themeSelection{-1};
@@ -420,8 +437,8 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
             mica::SendLiveProfile(CurrentProfile());
             RefreshPalette();
         });
-        materials.SelectionChanged([this](auto const&, auto const&) { QueueLive(); });
-        hdr.SelectionChanged([this](auto const&, auto const&) { QueueLive(); });
+        materials.SelectionChanged([this](auto const&, auto const&) { RefreshWallpaperHint(); QueueLive(); });
+        hdr.SelectionChanged([this](auto const&, auto const&) { RefreshWallpaperHint(); QueueLive(); });
         keepBackdrop.Toggled([this](auto const&, auto const&) { QueueLive(); });
         protectChatText.Toggled([this](auto const&, auto const&) { QueueLive(); });
         preset.SelectionChanged([this](auto const&, auto const&) {
@@ -658,6 +675,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         look.Children().Append(ResponsiveColumns(materialOptions, options, 565));
         look.Children().Append(BuildRow(mica::DiscordAccent));
         page.Children().Append(Card(look));
+        page.Children().Append(BuildWallpaperCard());
         page.Children().Append(BuildFrameCard());
         page.Children().Append(BuildHomeIconCard());
 
@@ -686,6 +704,86 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         surfaces.Content(palette);
         page.Children().Append(surfaces);
         return Scroll(page);
+    }
+
+    Border BuildWallpaperCard()
+    {
+        StackPanel settings;
+        settings.Spacing(9);
+        auto heading = SectionTitle(L"Background image");
+        heading.VerticalAlignment(VerticalAlignment::Center);
+        auto actions = Horizontal(7);
+        actions.HorizontalAlignment(HorizontalAlignment::Right);
+        auto choose = IconAction(L"\uE8B9", L"Choose image", [this] {
+            Run([this] {
+                auto const path = SelectFile(WindowHandle(), false, {}, FileKind::Background);
+                if (!path) return;
+                auto next = mica::StoreBackground(mica::AppData() / L"backgrounds", mica::ReadBackgroundBytes(*path));
+                next.opacity = wallpaper.opacity;
+                SetWallpaper(next);
+                QueueLive();
+            });
+        }, true);
+        Automation::AutomationProperties::SetName(choose, L"Choose background image");
+        actions.Children().Append(choose);
+        removeWallpaper = IconAction(L"\uE711", L"Remove background image", [this] {
+            SetWallpaper({});
+            QueueLive();
+        });
+        actions.Children().Append(removeWallpaper);
+        settings.Children().Append(ResponsiveColumns(heading, actions, 425));
+
+        Grid opacity;
+        opacity.ColumnSpacing(12);
+        for (auto unit : {GridUnitType::Auto, GridUnitType::Star, GridUnitType::Auto}) {
+            ColumnDefinition column;
+            column.Width({1, unit});
+            opacity.ColumnDefinitions().Append(column);
+        }
+        auto label = Text(L"Opacity");
+        label.VerticalAlignment(VerticalAlignment::Center);
+        opacity.Children().Append(label);
+        wallpaperOpacity.Minimum(0);
+        wallpaperOpacity.Maximum(100);
+        wallpaperOpacity.StepFrequency(1);
+        Automation::AutomationProperties::SetName(wallpaperOpacity, L"Background image opacity");
+        wallpaperOpacity.ValueChanged([this](auto const&, auto const& args) {
+            wallpaper.opacity = static_cast<uint32_t>(std::lround(args.NewValue()));
+            wallpaperPercentage.Text(std::to_wstring(wallpaper.opacity) + L"%");
+            wallpaperPreview.Opacity(wallpaper.opacity / 100.0);
+            QueueLive();
+        });
+        Grid::SetColumn(wallpaperOpacity, 1);
+        opacity.Children().Append(wallpaperOpacity);
+        wallpaperPercentage.Width(44);
+        wallpaperPercentage.TextAlignment(TextAlignment::Right);
+        wallpaperPercentage.VerticalAlignment(VerticalAlignment::Center);
+        Grid::SetColumn(wallpaperPercentage, 2);
+        opacity.Children().Append(wallpaperPercentage);
+        settings.Children().Append(opacity);
+        wallpaperHint.FontSize(13);
+        wallpaperHint.TextWrapping(TextWrapping::Wrap);
+        wallpaperHint.Foreground(Brush(L"#C9B6C7"));
+        settings.Children().Append(wallpaperHint);
+
+        Border preview;
+        preview.Height(126);
+        preview.VerticalAlignment(VerticalAlignment::Center);
+        preview.CornerRadius({10, 10, 10, 10});
+        preview.Background(Brush(L"#1C1722"));
+        preview.BorderBrush(Brush(L"#514155"));
+        preview.BorderThickness({1, 1, 1, 1});
+        Border image;
+        image.CornerRadius({9, 9, 9, 9});
+        wallpaperPreview.Stretch(Media::Stretch::UniformToFill);
+        image.Background(wallpaperPreview);
+        wallpaperPlaceholder.HorizontalAlignment(HorizontalAlignment::Center);
+        wallpaperPlaceholder.VerticalAlignment(VerticalAlignment::Center);
+        wallpaperPlaceholder.Foreground(Brush(L"#C9B6C7"));
+        wallpaperPlaceholder.FontSize(13);
+        image.Child(wallpaperPlaceholder);
+        preview.Child(image);
+        return Card(ResponsiveColumns(settings, preview, 565, 2.25));
     }
 
     Border BuildFrameCard()
@@ -772,7 +870,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         actions.Children().Append(homeIconMode);
         actions.Children().Append(IconAction(L"\uE8B9", L"Choose image", [this] {
             Run([this] {
-                auto const path = SelectFile(WindowHandle(), false, {}, true);
+                auto const path = SelectFile(WindowHandle(), false, {}, FileKind::HomeIcon);
                 if (!path) return;
                 auto icon = mica::StoreIcon(mica::AppData() / L"icons", mica::ReadIconBytes(*path));
                 icon.rgb = homeIcon.rgb;
@@ -1312,6 +1410,52 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         RefreshFramePreview();
     }
 
+    void RefreshWallpaperHint()
+    {
+        if (!mica::HasBackground(wallpaper)) {
+            wallpaperHint.Text(L"Choose a JPG, PNG or BMP up to 16 MB. The image fills the Discord window.");
+        } else if (materials.SelectedIndex() == 3 || hdr.SelectedIndex() == 1) {
+            wallpaperHint.Text(L"Solid mode hides the background. Choose a translucent backdrop and HDR setting. Theme exports include the image.");
+        } else {
+            wallpaperHint.Text(L"Lower surface opacity to reveal more of the image. Theme exports include the original file.");
+        }
+    }
+
+    // Load the private asset by content, independent of its extension. Each
+    // selection has a separate bitmap so an old decode cannot replace a new one.
+    static fire_and_forget LoadWallpaperPreview(std::filesystem::path path, Media::ImageBrush brush, TextBlock placeholder)
+    {
+        Media::Imaging::BitmapImage bitmap;
+        bitmap.DecodePixelWidth(480);
+        brush.ImageSource(bitmap);
+        try {
+            using namespace Windows::Storage;
+            auto stream = co_await Streams::FileRandomAccessStream::OpenAsync(
+                path.native(), FileAccessMode::Read, StorageOpenOptions::AllowOnlyReaders,
+                Streams::FileOpenDisposition::OpenExisting);
+            co_await bitmap.SetSourceAsync(stream);
+        } catch (hresult_error const&) {
+            if (brush.ImageSource() == bitmap) placeholder.Text(L"Preview unavailable");
+        }
+    }
+
+    void SetWallpaper(mica::BackgroundStyle const& style)
+    {
+        wallpaper = style;
+        bool const selected = mica::HasBackground(wallpaper);
+        wallpaperOpacity.IsEnabled(selected);
+        removeWallpaper.IsEnabled(selected);
+        wallpaperOpacity.Value(wallpaper.opacity);
+        wallpaperPlaceholder.Text(selected ? L"" : L"No background image");
+        if (selected) {
+            LoadWallpaperPreview(mica::BackgroundAssetPath(mica::AppData() / L"backgrounds", wallpaper),
+                                 wallpaperPreview, wallpaperPlaceholder);
+        } else {
+            wallpaperPreview.ImageSource(nullptr);
+        }
+        RefreshWallpaperHint();
+    }
+
     void RefreshHomeIconHint()
     {
         if (homeIcon.mode == mica::HomeIconMode::Flame) {
@@ -1342,6 +1486,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         protectChatText.IsOn(profile.protectChatText);
         SetFrameEditor(profile.frame);
         SetHomeIcon(profile.homeIcon);
+        SetWallpaper(profile.background);
         for (size_t i = 0; i < rows.size(); ++i) {
             auto const area = profile.palette[i];
             SetStyle(i, mica::FormatRgb(area.rgb), area.opacity);
@@ -1357,6 +1502,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         profile.protectChatText = protectChatText.IsOn();
         profile.frame = CurrentFrame();
         profile.homeIcon = homeIcon;
+        profile.background = wallpaper;
         if (profile.homeIcon.mode == mica::HomeIconMode::Image && !profile.homeIcon.asset.front()) {
             profile.homeIcon.mode = mica::HomeIconMode::Discord;
         }

@@ -1,5 +1,6 @@
 #include "../app/PhoenixLayout.h"
 #include "../app/PhoenixScene.h"
+#include "../app/Frost.h"
 #include "../app/HomeIcon.h"
 #include "../app/BackgroundAsset.h"
 #include "../app/BackgroundLayer.h"
@@ -7,6 +8,7 @@
 
 #include <windows.h>
 #include <winrt/base.h>
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
@@ -306,6 +308,18 @@ void TestShadows()
     }
 }
 
+mica::BlurRegion const& CheckBlurRegion(std::vector<mica::BlurRegion> const& regions, mica::Area area,
+                                        mica::SceneRect expected, char const* message)
+{
+    auto const matches = [area](auto const& region) { return region.area == area; };
+    Check(std::ranges::count_if(regions, matches) == 1, message);
+    auto const& region = *std::ranges::find_if(regions, matches);
+    auto const& bounds = region.bounds;
+    Check(bounds.x == expected.x && bounds.y == expected.y && bounds.width == expected.width &&
+          bounds.height == expected.height, message);
+    return region;
+}
+
 void TestChatAndProfile()
 {
     auto quad = [](mica::SceneRect bounds, uint32_t order = 1) {
@@ -315,13 +329,15 @@ void TestChatAndProfile()
         result.color = {0, 0.1f, 0.12f, 1};
         return result;
     };
-    auto const popup = quad({648, 124, 300, 340}, 4);
+    auto const window = quad({0, 0, 1220, 673});
+    auto const sidebar = quad({73, 33, 218, 640});
+    auto popup = quad({648, 124, 300, 340}, 4);
+    popup.corners.fill(4);
     auto const chat = quad({291, 33, 929, 640});
     auto username = quad({365, 186, 60, 16});
     username.tag = 5;
     username.color = {0.64f, 0.8f, 0.48f, 0.92f};
-    std::array scene{quad({0, 0, 1220, 673}), quad({73, 33, 218, 640}), chat, username,
-                     popup, popup, popup, popup, popup};
+    std::array scene{window, sidebar, chat, username, popup, popup, popup, popup, popup};
     scene[4].clip = {651, 128, 294, 332};
     scene[5].clip = {648, 124, 300, 4};
     scene[6].clip = {648, 460, 300, 4};
@@ -331,8 +347,44 @@ void TestChatAndProfile()
     mica::Profile profile;
     profile.palette[mica::Chat] = {0xFFFFFF, 20};
     profile.palette[mica::ProfileCard] = {0x390027, 73};
+    std::vector<mica::BlurRegion> regions;
     auto styled = scene;
-    Check(mica::TintScene(styled, profile, 1, false), "The chat and profile scene must accept the live palette");
+    Check(mica::TintScene(styled, profile, 1, false, nullptr, &regions),
+          "The chat and profile scene must accept the live palette");
+    auto const& card = CheckBlurRegion(regions, mica::ProfileCard, popup.bounds,
+                                       "The five profile clips must produce one region even with blur off");
+    Check(card.radius == 4, "A rounded profile blur must follow the corners of the card");
+    Check(card.source == 4, "The frosted fill belongs directly under the profile tint, above chat");
+    std::vector<uint8_t> pixels(152 * 84 * 4);
+    auto grid = mica::FrostColors(pixels, 152, 84, window.bounds, card.bounds, 25, 0x112233, 1100);
+    Check(grid.cols && grid.rows && grid.cols * grid.rows <= 1100 && grid.rgb.front() == 0x112233,
+          "A transparent window must use the theme color behind it");
+    Check(mica::FrostColors(pixels, 152, 84, window.bounds, card.bounds, 0, 0, 1100).rgb.empty() &&
+          mica::FrostColors(pixels, 152, 84, window.bounds, card.bounds, 28, 0, 0).rgb.empty() &&
+          mica::FrostColors(pixels, 152, 85, window.bounds, card.bounds, 28, 0, 1100).rgb.empty(),
+          "Disabled blur, exhausted budget or incomplete frames must not produce a glass fill");
+    for (size_t i = 0; i < pixels.size(); i += 4) {
+        pixels[i + 2] = (i / 4 % 152) >= 100 ? 255 : 0;
+        pixels[i + 3] = 255;
+    }
+    grid = mica::FrostColors(pixels, 152, 84, window.bounds, card.bounds, 26, 0, 1100);
+    Check(grid.rgb.front() == 0 && grid.rgb[grid.cols] == 0xff0000 &&
+          std::any_of(grid.rgb.begin(), grid.rgb.end(), [](auto c) { return c > 0 && c < 0xff0000; }),
+          "The card must sample its own part of the window and soften a hard red edge");
+    auto const glass = mica::ProfileGlass(grid, card, popup.order);
+    auto vertical = mica::ProfileGlass({1, 1, {0, 0, 0xeeeeee, 0xeeeeee}}, card, popup.order);
+    Check(vertical.size() == 1 && vertical.front().angle == 180 && vertical.front().stops[0].position == 0 &&
+          vertical.front().stops[1].position == 1 && vertical.front().stops[1].color.lightness > 0.9f,
+          "A vertical gradient must stay smooth instead of forming horizontal bands");
+    Check(glass.size() == grid.cols * grid.rows && glass.front().corners[0] == card.radius &&
+          glass.front().bounds == card.bounds && glass.back().order == popup.order,
+          "The frosted area must preserve the profile's rounded corners and layer");
+    for (auto const& cell : glass) {
+        Check(cell.clip.x >= card.bounds.x && cell.clip.y >= card.bounds.y && cell.color.alpha == 1 &&
+              cell.clip.x + cell.clip.width <= card.bounds.x + card.bounds.width &&
+              cell.clip.y + cell.clip.height <= card.bounds.y + card.bounds.height,
+              "The profile glass must obscure sharp messages only inside the card");
+    }
     Check(styled[2].color.alpha > 0.6f && styled[2].color.lightness < 0.30f,
           "A translucent chat must retain a dark backing for its text");
     Check(styled[3].color.alpha == username.color.alpha && styled[3].color.hue == username.color.hue,
@@ -358,9 +410,25 @@ void TestChatAndProfile()
     modal[6].clip = {178, 88, 4, 584};
     modal[7].clip = {574, 88, 4, 584};
     profile.palette[mica::ProfileCard].opacity = 64;
-    Check(mica::TintScene(modal, profile, 1, false) && modal[1].color.alpha == 0.72f &&
+    profile.surfaceBlur[mica::ProfileCard] = 28;
+    Check(mica::TintScene(modal, profile, 1, false, nullptr, &regions) && modal[1].color.alpha == 0.72f &&
           modal[2].color.alpha == 0.64f && modal[3].color.alpha == 0,
           "A full profile must use the chosen opacity once and preserve the native modal scrim");
+    CheckBlurRegion(regions, mica::ProfileCard, {129, 0, 962, 673},
+                    "Only the outer profile needs blur, excluding its details and the window scrim");
+
+    profile.surfaceBlur[mica::Chat] = 11;
+    std::array dismissed{window, window, window, sidebar, quad({291, 33, 960, 700})};
+    auto solid = dismissed;
+    Check(mica::TintScene(dismissed, profile, 1, false, nullptr, &regions) &&
+          std::ranges::none_of(regions, [](auto const& region) { return region.area == mica::ProfileCard; }),
+          "Dismissing a profile must clear its blur region on the next frame");
+    CheckBlurRegion(regions, mica::TitleBar, {0, 0, 1220, 33}, "Title blur must follow the detected title height");
+    CheckBlurRegion(regions, mica::Servers, {0, 33, 73, 640}, "Server blur must follow the detected rail width");
+    CheckBlurRegion(regions, mica::Channels, sidebar.bounds, "Channels must retain their own blur surface");
+    CheckBlurRegion(regions, mica::Chat, chat.bounds, "Chat blur must stop at the right and bottom window edges");
+    Check(mica::TintScene(solid, profile, 1, true, nullptr, &regions) && regions.empty(),
+          "An opaque frame must release all previous blur regions");
 }
 
 void TestHomeFlame()
@@ -611,12 +679,13 @@ void TestThemes()
     profile.palette[mica::ProfileCard] = {0x434C99, 73};
     profile.palette[mica::DiscordAccent] = {0xBB481C, 88};
     profile.palette[mica::Shadows] = {0xA553FF, 43};
+    profile.surfaceBlur = {1, 3, 5, 7, 9, 12, 16, 20, 24, 40, 2, 4};
     profile.frame = {mica::BorderMode::Custom, mica::CornerMode::Small, 0xD37936};
     profile.homeIcon = {mica::HomeIconMode::Flame, 0x75C6FF};
     std::vector<mica::Theme> themes{{L"Amber", profile}};
     Check(mica::LoadThemes(scratch.library).empty(), "A missing library must start empty");
     mica::SaveThemes(scratch.library, {}, themes);
-    Check(mica::LoadThemes(scratch.library) == themes, "The library must preserve the full theme");
+    Check(mica::LoadThemes(scratch.library) == themes, "The library must preserve the full theme and its per-area blur");
     auto renamed = themes;
     renamed.front().name = L"Amber Night";
     mica::SaveThemes(scratch.library, themes, renamed);
@@ -625,7 +694,13 @@ void TestThemes()
     catch (winrt::hresult_error const&) { staleRejected = true; }
     Check(staleRejected, "A stale editor must not overwrite the library");
     mica::ExportTheme(scratch.exported, renamed.front());
-    Check(mica::ImportTheme(scratch.exported) == renamed.front(), "An exported theme must round-trip");
+    Check(mica::ImportTheme(scratch.exported) == renamed.front(),
+          "An exported theme must round-trip with independent blur settings for every area");
+    auto preview = renamed.front();
+    preview.profile.captureForProfileBlur = true;
+    mica::ExportTheme(scratch.exported, preview);
+    Check(mica::ImportTheme(scratch.exported) == renamed.front(),
+          "A theme must never preserve or restore consent to Discord window capture");
     profile.frame = {mica::BorderMode::Hidden, mica::CornerMode::Square, 0xD37936};
     mica::SaveProfile(scratch.exported, profile);
     Check(mica::LoadProfile(scratch.exported) == profile, "A hidden border and square corners must survive a profile save");
@@ -644,6 +719,9 @@ void TestThemes()
     Check(imported.profile.homeIcon == mica::HomeIconStyle{}, "An earlier theme must keep Discord's original icon");
     Check(!mica::HasBackground(imported.profile.background) && !mica::HasBackground(fresh.background),
           "Existing themes and new profiles start without a background image");
+    constexpr std::array<uint32_t, mica::AreaCount> noBlur{};
+    Check(imported.profile.surfaceBlur == noBlur && fresh.surfaceBlur == noBlur,
+          "New profiles and older themes must not enable any surface blur");
 
     auto const legacy = mica::LoadStartupProfile(scratch.legacy);
     Check(!legacy.activeTheme && legacy.SelectedIndex({imported}) == 0,
@@ -660,6 +738,12 @@ void TestThemes()
     auto const limited = mica::LoadProfile(scratch.legacy).background;
     Check(limited.blur == 40 && limited.zoom == 100 && limited.positionX == 0 && limited.positionY == 100,
           "Invalid crop and blur settings must stay inside the editor's range");
+    std::ofstream(scratch.legacy) << R"({"background":{"blur":8},"areas":{"Servers":{"blur":-5},)"
+                                   R"("Chat":{"blur":19},"ProfileCard":{"blur":57}}})";
+    auto const areas = mica::LoadProfile(scratch.legacy);
+    Check(areas.surfaceBlur[mica::Servers] == 0 && areas.surfaceBlur[mica::Chat] == 19 &&
+          areas.surfaceBlur[mica::ProfileCard] == 40 && areas.surfaceBlur[mica::Channels] == 0 &&
+          areas.background.blur == 8, "Clamp each surface to 0-40 without changing the image blur or missing areas");
 
     mica::SaveProfile(scratch.startup, imported.profile);
     Check(mica::LoadStartupProfile(scratch.startup).SelectedIndex({imported}) == -1,
@@ -804,5 +888,5 @@ int main()
     }
     catch (winrt::hresult_error const& error) { std::cerr << winrt::to_string(error.message()) << '\n'; return 1; }
     catch (std::exception const& error) { std::cerr << error.what() << '\n'; return 1; }
-    std::cout << "Native rendering, menus, server hover, Home images, animation, theme library and startup profile tests passed.\n";
+        std::cout << "Native rendering, surface blur, profile glass, menus, server hover, Home images, animation, theme library and startup profile tests passed.\n";
 }

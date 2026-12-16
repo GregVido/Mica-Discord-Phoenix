@@ -94,6 +94,9 @@ struct Profile {
     FrameStyle frame;
     HomeIconStyle homeIcon{HomeIconMode::Flame, Ember.flame};
     BackgroundStyle background;
+    std::array<uint32_t, AreaCount> surfaceBlur{};
+    // Explicit, local editor permission. Never serialized or imported.
+    bool captureForProfileBlur{};
     constexpr bool MatchesPreset(PalettePreset const& preset) const
     {
         return palette == preset.palette && homeIcon.mode == HomeIconMode::Flame && homeIcon.rgb == preset.flame;
@@ -146,5 +149,6 @@ private:
 };
 
 bool SendLiveProfile(Profile const& profile);
+void StopProfileCapture() noexcept;
 
 }

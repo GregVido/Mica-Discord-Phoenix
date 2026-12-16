@@ -305,6 +305,8 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
     ToggleSwitch redirect;
     ToggleSwitch keepBackdrop;
     ToggleSwitch protectChatText;
+    ToggleSwitch profileCapture;
+    TextBlock profileCaptureHint;
     Grid root;
     Grid pages;
     std::array<UIElement, 3> pageViews{nullptr, nullptr, nullptr};
@@ -358,6 +360,8 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         Button swatch;
         Slider opacity;
         TextBlock percentage;
+        Slider blur;
+        TextBlock radius;
     };
     std::array<SurfaceRow, mica::AreaCount> rows;
 
@@ -440,13 +444,18 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         liveTimer.Interval(40ms);
         liveTimer.IsRepeating(false);
         liveTimer.Tick([this](auto const&, auto const&) {
-            mica::SendLiveProfile(CurrentProfile());
+            SendPreview(CurrentProfile());
             RefreshPalette();
         });
         materials.SelectionChanged([this](auto const&, auto const&) { RefreshWallpaperHint(); QueueLive(); });
         hdr.SelectionChanged([this](auto const&, auto const&) { RefreshWallpaperHint(); QueueLive(); });
         keepBackdrop.Toggled([this](auto const&, auto const&) { QueueLive(); });
         protectChatText.Toggled([this](auto const&, auto const&) { QueueLive(); });
+        profileCapture.Toggled([this](auto const&, auto const&) {
+            RefreshProfileCapture();
+            if (profileCapture.IsOn()) SendPreview(CurrentProfile());
+            else mica::StopProfileCapture();
+        });
         preset.SelectionChanged([this](auto const&, auto const&) {
             auto const selected = preset.SelectedIndex();
             if (selected < 1) return;
@@ -463,6 +472,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
             closed = true;
             sessionTimer.Stop();
             liveTimer.Stop();
+            if (profileCapture.IsOn()) mica::StopProfileCapture();
         });
     }
 
@@ -694,17 +704,23 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         Automation::AutomationProperties::SetHelpText(protectChatText,
             L"Adds a dark layer behind messages and usernames when the main content is translucent.");
         palette.Children().Append(protectChatText);
+        auto blurHint = Text(L"Blur softens the background behind each surface. Lower the surface opacity to reveal more detail.", 13);
+        blurHint.Foreground(Brush(L"#C9B6C7"));
+        blurHint.Margin({0, 2, 0, 6});
+        palette.Children().Append(blurHint);
         for (size_t i = 0; i < rows.size(); ++i) {
             if (i != mica::DiscordAccent) palette.Children().Append(BuildRow(i));
+            if (i == mica::ProfileCard) palette.Children().Append(BuildProfileCapture());
         }
         auto reset = IconAction(L"\uE72C", L"Reset palette", [this] {
             protectChatText.IsOn(mica::Profile{}.protectChatText);
+            for (auto const& row : rows) row.blur.Value(0);
             ApplyPreset(mica::Ember);
         }, true);
         reset.Margin({0, 9, 0, 0});
         palette.Children().Append(reset);
         Expander surfaces;
-        surfaces.Header(box_value(L"Surface colors and opacity"));
+        surfaces.Header(box_value(L"Surface colors, opacity and blur"));
         surfaces.HorizontalAlignment(HorizontalAlignment::Stretch);
         surfaces.HorizontalContentAlignment(HorizontalAlignment::Stretch);
         surfaces.Content(palette);
@@ -712,8 +728,49 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         return Scroll(page);
     }
 
-    Grid BuildWallpaperSlider(wchar_t const* name, wchar_t const* accessibleName, WallpaperField field,
-                              double minimum = 0, double maximum = 100, wchar_t const* unit = L"%")
+    Border BuildProfileCapture()
+    {
+        constexpr auto title = L"Blur Discord content behind profiles";
+        constexpr auto disclosure = L"Samples the active Discord window locally before you open a profile. "
+                                    L"Windows may show a capture border. Nothing is recorded or sent.";
+        profileCapture.Header(box_value(title));
+        profileCapture.IsOn(false);
+        profileCapture.VerticalAlignment(VerticalAlignment::Center);
+        Automation::AutomationProperties::SetName(profileCapture, title);
+        Automation::AutomationProperties::SetHelpText(profileCapture, disclosure);
+        StackPanel details;
+        details.Spacing(3);
+        profileCaptureHint.FontSize(13);
+        profileCaptureHint.TextWrapping(TextWrapping::Wrap);
+        details.Children().Append(profileCaptureHint);
+        auto privacy = Text(disclosure, 13);
+        privacy.Foreground(Brush(L"#C9B6C7"));
+        details.Children().Append(privacy);
+        RefreshProfileCapture();
+        Border panel;
+        panel.CornerRadius({10, 10, 10, 10});
+        panel.Padding({12, 9, 12, 9});
+        panel.Background(Brush(L"#463443", 130));
+        panel.Child(ResponsiveColumns(profileCapture, details, 630, 0.8));
+        return panel;
+    }
+
+    void RefreshProfileCapture()
+    {
+        auto const available = rows[mica::ProfileCard].blur.Value() > 0;
+        // A paused session can always be revoked, even with blur at zero.
+        profileCapture.IsEnabled(available || profileCapture.IsOn());
+        if (available) {
+            profileCaptureHint.Text(profileCapture.IsOn() ? L"Reopen the profile to see the effect. Stops when you close Mica."
+                                                         : L"Optional. Applies only until you close Mica.");
+        } else if (profileCapture.IsOn()) {
+            profileCaptureHint.Text(L"Paused at 0 px. Increase profile blur to resume this session.");
+        } else {
+            profileCaptureHint.Text(L"Set profile blur above 0 px to enable this session-only option.");
+        }
+    }
+
+    static Grid SliderRow(wchar_t const* name, Slider const& slider, TextBlock const& amount, double labelWidth = 46)
     {
         Grid row;
         row.ColumnSpacing(7);
@@ -723,9 +780,23 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
             row.ColumnDefinitions().Append(column);
         }
         auto label = Text(name, 13);
-        label.MinWidth(66);
+        label.MinWidth(labelWidth);
         label.VerticalAlignment(VerticalAlignment::Center);
         row.Children().Append(label);
+        amount.FontSize(13);
+        amount.MinWidth(42);
+        amount.TextAlignment(TextAlignment::Right);
+        amount.VerticalAlignment(VerticalAlignment::Center);
+        Grid::SetColumn(slider, 1);
+        Grid::SetColumn(amount, 2);
+        row.Children().Append(slider);
+        row.Children().Append(amount);
+        return row;
+    }
+
+    Grid BuildWallpaperSlider(wchar_t const* name, wchar_t const* accessibleName, WallpaperField field,
+                              double minimum = 0, double maximum = 100, wchar_t const* unit = L"%")
+    {
         Slider slider;
         slider.Maximum(maximum);
         slider.Minimum(minimum);
@@ -733,9 +804,6 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         slider.Value(wallpaper.*field);
         Automation::AutomationProperties::SetName(slider, accessibleName);
         auto amount = Text(std::to_wstring(wallpaper.*field) + unit, 13);
-        amount.MinWidth(42);
-        amount.TextAlignment(TextAlignment::Right);
-        amount.VerticalAlignment(VerticalAlignment::Center);
         slider.ValueChanged([this, field, amount, unit](auto const&, auto const& args) {
             auto const value = static_cast<uint32_t>(std::lround(args.NewValue()));
             amount.Text(std::to_wstring(value) + unit);
@@ -744,12 +812,8 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
             PositionWallpaperPreview();
             QueueLive();
         });
-        Grid::SetColumn(slider, 1);
-        Grid::SetColumn(amount, 2);
-        row.Children().Append(slider);
-        row.Children().Append(amount);
         wallpaperSliders.emplace_back(slider, field);
-        return row;
+        return SliderRow(name, slider, amount, 66);
     }
 
     Border BuildWallpaperCard()
@@ -1162,7 +1226,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         SetEditor(profile);
         RefreshThemePicker();
         RefreshPalette();
-        mica::SendLiveProfile(profile);
+        SendPreview(profile);
     }
 
     void StoreThemes(std::vector<mica::Theme> updated, int selected, bool rename = false)
@@ -1338,9 +1402,6 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         controls.opacity.Maximum(100);
         controls.opacity.StepFrequency(1);
         Automation::AutomationProperties::SetName(controls.opacity, std::wstring(SurfaceLabels[i]) + L" opacity");
-        controls.percentage.Width(44);
-        controls.percentage.TextAlignment(TextAlignment::Right);
-        controls.percentage.VerticalAlignment(VerticalAlignment::Center);
         controls.picker.ColorChanged([this, i](auto const&, auto const& args) {
             PaintSwatch(rows[i].swatch, args.NewColor());
             QueueLive();
@@ -1375,17 +1436,27 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
             Grid::SetColumn(controls.swatch, 1);
             color.Children().Append(controls.swatch);
         }
-        Grid opacity;
-        opacity.ColumnSpacing(7);
-        opacity.ColumnDefinitions().Append(ColumnDefinition());
-        ColumnDefinition percentWidth;
-        percentWidth.Width({1, GridUnitType::Auto});
-        opacity.ColumnDefinitions().Append(percentWidth);
-        opacity.Children().Append(controls.opacity);
-        Grid::SetColumn(controls.percentage, 1);
-        opacity.Children().Append(controls.percentage);
-        return i == mica::DiscordAccent ? ResponsiveColumns(color, opacity, 600, 1.4)
-                                        : ResponsiveColumns(color, opacity, 480);
+        auto opacity = SliderRow(L"Opacity", controls.opacity, controls.percentage);
+        if (i == mica::DiscordAccent) return ResponsiveColumns(color, opacity, 600, 1.4);
+
+        controls.blur.Minimum(0);
+        controls.blur.Maximum(40);
+        controls.blur.StepFrequency(1);
+        controls.radius.Text(L"0 px");
+        Automation::AutomationProperties::SetName(controls.blur, std::wstring(SurfaceLabels[i]) + L" blur");
+        Automation::AutomationProperties::SetHelpText(controls.blur,
+            L"Background blur in pixels. Set to zero to turn it off for this surface.");
+        controls.blur.ValueChanged([this, i](auto const&, auto const& args) {
+            rows[i].radius.Text(std::to_wstring(std::lround(args.NewValue())) + L" px");
+            if (i == mica::ProfileCard) {
+                RefreshProfileCapture();
+                if (profileCapture.IsOn() && args.NewValue() == 0) mica::StopProfileCapture();
+            }
+            QueueLive();
+        });
+        auto blur = SliderRow(L"Blur", controls.blur, controls.radius);
+        auto adjustments = ResponsiveColumns(opacity, blur, 440);
+        return ResponsiveColumns(color, adjustments, 730, 0.6);
     }
 
     void SetPercentage(size_t i, double value)
@@ -1603,6 +1674,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         for (size_t i = 0; i < rows.size(); ++i) {
             auto const area = profile.palette[i];
             SetStyle(i, mica::FormatRgb(area.rgb), area.opacity);
+            rows[i].blur.Value(profile.surfaceBlur[i]);
         }
     }
 
@@ -1621,8 +1693,17 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         }
         for (size_t i = 0; i < rows.size(); ++i) {
             profile.palette[i] = {Rgb(rows[i].picker.Color()), static_cast<uint32_t>(std::lround(rows[i].opacity.Value()))};
+            profile.surfaceBlur[i] = static_cast<uint32_t>(std::lround(rows[i].blur.Value()));
         }
         return profile;
+    }
+
+    void SendPreview(mica::Profile profile)
+    {
+        if (closed) return;
+        // Consent belongs to the live session, never to saved or exported themes.
+        profile.captureForProfileBlur = profileCapture.IsOn() && profile.surfaceBlur[mica::ProfileCard] > 0;
+        mica::SendLiveProfile(profile);
     }
 
     void QueueLive()
@@ -1641,7 +1722,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
             RefreshThemePicker();
             RefreshPalette();
         }
-        mica::SendLiveProfile(profile);
+        SendPreview(profile);
     }
 
     void SetStatus(hstring const& message, InfoBarSeverity severity)

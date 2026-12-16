@@ -48,6 +48,9 @@
     <ClCompile Include="HomeIcon.cpp" />
     <ClCompile Include="BackgroundAsset.cpp" />
     <ClCompile Include="BackgroundLayer.cpp" />
+    <ClCompile Include="HostBlur.cpp" />
+    <ClCompile Include="ProfileBackdrop.cpp" />
+    <ClCompile Include="Frost.cpp" />
     <ClCompile Include="Profile.cpp" />
     <ClCompile Include="PhoenixLayout.cpp" />
     <ClCompile Include="PhoenixRenderer.cpp" />
@@ -57,6 +60,9 @@
     <ClInclude Include="HomeIcon.h" />
     <ClInclude Include="BackgroundAsset.h" />
     <ClInclude Include="BackgroundLayer.h" />
+    <ClInclude Include="HostBlur.h" />
+    <ClInclude Include="ProfileBackdrop.h" />
+    <ClInclude Include="Frost.h" />
     <ClInclude Include="Motion.h" />
     <ClInclude Include="Profile.h" />
     <ClInclude Include="PhoenixLayout.h" />

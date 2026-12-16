@@ -1,5 +1,7 @@
 #include "PhoenixRenderer.h"
 #include "BackgroundLayer.h"
+#include "Frost.h"
+#include "ProfileBackdrop.h"
 #include "HomeIcon.h"
 #include "Launcher.h"
 #include "PhoenixLayout.h"
@@ -387,6 +389,56 @@ struct HomeImageSurface {
     }
 };
 
+// A card must never sample itself. Retain the last reduced window image
+// from before it opened, then discard it when the card or permission ends.
+struct CardGlass {
+    std::shared_ptr<BackdropSample const> frozen;
+    std::vector<SceneQuad> cells;
+    BlurRegion previous{};
+    uint32_t strength{}, fallback{}, order{};
+    bool open{};
+
+    void Paint(std::vector<SceneQuad>& scene, std::span<BlurRegion const> regions,
+               Profile const& profile, BackgroundLayer const& background)
+    {
+        auto const card = std::ranges::find(regions, ProfileCard, &BlurRegion::area);
+        auto const amount = profile.surfaceBlur[ProfileCard];
+        if (card == regions.end() || !profile.captureForProfileBlur || !amount) {
+            if (open) *this = {};
+            return;
+        }
+        if (!open) {
+            open = true;
+            auto image = background.Sample();
+            // Windows can stop delivering frames while a context menu is
+            // stationary. Losing focus, changing windows or revoking consent
+            // already invalidates this generation of samples immediately.
+            if (image && GetTickCount64() - image->sampledAt < 15000) frozen = std::move(image);
+        }
+        if (!frozen) return;
+        auto const bounds = scene.front().bounds;
+        if (std::abs(bounds.width - frozen->clientWidth) > 2 || std::abs(bounds.height - frozen->clientHeight) > 2) {
+            frozen.reset();
+            cells.clear();
+            return;
+        }
+        if (!card->source || card->source >= scene.size() || scene.size() >= HomeImageSurface::Capacity) return;
+        auto const available = std::min<size_t>(2200, HomeImageSurface::Capacity - scene.size());
+        auto const tint = profile.palette[Chat].rgb;
+        auto const layer = scene[card->source].order;
+        if (strength != amount || *card != previous || cells.size() > available || fallback != tint || order != layer) {
+            auto const grid = FrostColors(frozen->bgra, frozen->width, frozen->height, bounds, card->bounds,
+                                          amount, tint, available);
+            cells = ProfileGlass(grid, *card, layer);
+            previous = *card;
+            strength = amount;
+            order = layer;
+            fallback = tint;
+        }
+        scene.insert(scene.begin() + card->source, cells.begin(), cells.end());
+    }
+};
+
 class SceneSession {
 public:
     SceneSession(PhoenixLayout layout, CompositionProbe probe, PROCESS_INFORMATION child,
@@ -571,8 +623,11 @@ private:
         if (window && candidate == window && IsWindow(window)) return true;
         if (!PhoenixWindow(candidate) || GetWindow(candidate, GW_OWNER) ||
             (IsWindowVisible(window) && (colored || (!initializing && !IsWindowVisible(candidate))))) return false;
+        if (window) background.Update(nullptr, profile, {}, 0);
         window = candidate;
         homeTile.reset();
+        blurRegions.clear();
+        glass = {};
         popupVisible = refreshPending = false;
         effects.SetPopupVisible(false);
         renderer = 0;
@@ -644,14 +699,22 @@ private:
         modified = original;
         restored.resize(list.length);
         auto const scale = std::max(GetDpiForWindow(window), 96u) / 96.0f;
-        if (!TintScene(modified, profile, scale, !translucent || !lowerHidden, &popupVisible)) return;
+        if (!TintScene(modified, profile, scale, !translucent || !lowerHidden, &popupVisible, &blurRegions)) return;
         effects.SetPopupVisible(popupVisible);
         auto const now = Clock::now();
         auto const elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - started);
         auto const phase = animateHome ? static_cast<float>(elapsed.count() % 1920) / 1920.f : 0.f;
         restoreThread = id;
         homeTile = PaintHomeImage(modified, profile, homeImage.Pixels());
-        if (!homeTile || !imageSurface.Prepare(process.get(), sceneList, list, modified)) {
+        auto const photoSize = modified.size();
+        glass.Paint(modified, blurRegions, profile, background);
+        bool const frosted = modified.size() > photoSize;
+        if (frosted && !homeTile) homeTile = PaintHomeFlame(modified, profile, phase);
+        if ((!frosted && !homeTile) || !imageSurface.Prepare(process.get(), sceneList, list, modified)) {
+            if (frosted) {
+                modified = original;
+                TintScene(modified, profile, scale, !translucent || !lowerHidden);
+            }
             modified.resize(list.length);
             homeTile = PaintHomeFlame(modified, profile, phase);
             restoreAddress = list.address;
@@ -757,6 +820,12 @@ private:
         nextRefresh = now + 50ms;
         bool const first = colored && !reported;
         if (auto const change = live.Read(); change && *change != profile) {
+            if (glass.open && (change->captureForProfileBlur != profile.captureForProfileBlur ||
+                               change->surfaceBlur[ProfileCard] != profile.surfaceBlur[ProfileCard])) {
+                // The in-scene frost uses cached tiles just like a tint.
+                // The normal preview path defers this during menu interactions.
+                refreshPending = true;
+            }
             bool const redraw = change->palette != profile.palette || change->material != profile.material ||
                                 change->homeIcon != profile.homeIcon ||
                                 change->hdr != profile.hdr || change->protectChatText != profile.protectChatText;
@@ -787,8 +856,11 @@ private:
         }
         // Decode only outside the frame pass. Static pictures need no timer.
         bool const loaded = homeImage.Update(profile.homeIcon, now, false);
-        background.Update(translucent && lowerHidden && colored && IsWindow(window) ? window : nullptr, profile.background);
-        if (background.TakeError()) status(L"The background could not be displayed. Choose the image again.");
+        if (glass.open && (!profile.captureForProfileBlur || !profile.surfaceBlur[ProfileCard] ||
+                           !IsWindowVisible(window) || IsIconic(window))) glass = {};
+        background.Update(translucent && lowerHidden && colored && IsWindow(window) ? window : nullptr, profile, blurRegions, pid);
+        if (background.TakeCaptureError()) status(L"Discord window capture unavailable. Using background blur only.");
+        if (background.TakeError()) status(L"Windows could not display the background or its blur effect.");
         if (!IsWindow(window)) return;
         refreshPending = effects.TakeDeferredPreview() || loaded || refreshPending;
         if (refreshPending && !popupVisible && !IsIconic(window) && CanRefreshTiles(window)) {
@@ -853,6 +925,7 @@ private:
     HandoffRecovery* handoff;
     WindowEffects effects;
     BackgroundLayer background;
+    CardGlass glass;
     HomeImageFrames homeImage{AppData() / L"icons"};
     HomeImageSurface imageSurface;
     uintptr_t base{}, lowerRoot{}, renderer{}, restoreAddress{};
@@ -861,6 +934,7 @@ private:
     std::array<Breakpoint, 4> slots{};
     std::unordered_map<DWORD, winrt::handle> threads;
     std::vector<SceneQuad> original, modified, restored;
+    std::vector<BlurRegion> blurRegions;
     uint64_t profileRevision{1}, renderedRevision{}, announcedRevision{};
     Backdrop applied;
     std::optional<Backdrop> requested;

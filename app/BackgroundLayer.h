@@ -1,6 +1,7 @@
 #pragma once
 
-#include "Profile.h"
+#include "PhoenixScene.h"
+#include "ProfileBackdrop.h"
 #include <windows.h>
 #include <algorithm>
 
@@ -25,13 +26,15 @@ class BackgroundLayer {
 public:
     BackgroundLayer();
     ~BackgroundLayer();
-    void Update(HWND owner, BackgroundStyle const& style);
+    void Update(HWND owner, Profile const& profile, std::span<BlurRegion const> regions, DWORD pid);
+    std::shared_ptr<BackdropSample const> Sample() const;
+    bool TakeCaptureError();
     bool TakeError();
 
 private:
     struct State;
     std::unique_ptr<State> state;
-    bool startupError{};
+    bool startupError{}, captureStartupError{};
     ULONGLONG retryAfter{};
 };
 

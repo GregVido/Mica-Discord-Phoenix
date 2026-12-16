@@ -16,12 +16,15 @@ namespace mica {
 struct LiveProfilePacket {
     uint64_t revision;
     Profile profile;
+    DWORD captureEditor{};
 };
 
 struct LiveProfile::State {
     winrt::handle mapping, mutex;
     LiveProfilePacket* packet{};
     uint64_t revision{};
+    winrt::handle editor;
+    DWORD editorPid{};
     ~State() { if (packet) UnmapViewOfFile(packet); }
 };
 
@@ -30,10 +33,11 @@ namespace {
 using namespace winrt;
 using namespace Windows::Data::Json;
 // The shared packet embeds Profile, so layout changes require a new mapping and lock.
-constexpr auto MapName = L"Local\\MicaDiscordPhoenix.LiveProfile.9";
-constexpr auto LockName = L"Local\\MicaDiscordPhoenix.LiveProfileLock.9";
+constexpr auto MapName = L"Local\\MicaDiscordPhoenix.LiveProfile.11";
+constexpr auto LockName = L"Local\\MicaDiscordPhoenix.LiveProfileLock.11";
 constexpr auto ThemeFormat = L"mica-discord-phoenix-theme";
 constexpr size_t MaxThemes = 128;
+constexpr uint32_t MaxSurfaceBlur = 40;
 constexpr std::array Keys{L"Window", L"Title", L"Servers", L"Channels", L"Chat", L"Members", L"Composer", L"Account", L"Controls", L"ProfileCard", L"DiscordAccent", L"Shadows"};
 static_assert(Keys.size() == AreaCount);
 constexpr std::array Materials{Material::Acrylic, Material::Mica, Material::MicaAlt, Material::Solid};
@@ -151,24 +155,24 @@ Profile DecodeProfile(JsonObject const& document)
     auto const background = document.GetNamedObject(L"background", JsonObject());
     auto const picture = background.GetNamedString(L"asset", L"");
     if (ValidIconAsset(picture)) std::ranges::copy(picture, profile.background.asset.begin());
-    auto const setting = [&](wchar_t const* name, uint32_t& value, double minimum, double maximum) {
-        auto const number = background.GetNamedNumber(name, value);
-        value = static_cast<uint32_t>(std::lround(std::clamp(number, minimum, maximum)));
+    auto const setting = [](JsonObject const& object, wchar_t const* name, uint32_t& value, double minimum, double maximum) {
+        auto const number = object.GetNamedNumber(name, value);
+        if (std::isfinite(number)) value = static_cast<uint32_t>(std::lround(std::clamp(number, minimum, maximum)));
     };
-    setting(L"opacity", profile.background.opacity, 0, 100);
-    setting(L"blur", profile.background.blur, 0, 40);
-    setting(L"zoom", profile.background.zoom, 100, 300);
-    setting(L"positionX", profile.background.positionX, 0, 100);
-    setting(L"positionY", profile.background.positionY, 0, 100);
+    setting(background, L"opacity", profile.background.opacity, 0, 100);
+    setting(background, L"blur", profile.background.blur, 0, 40);
+    setting(background, L"zoom", profile.background.zoom, 100, 300);
+    setting(background, L"positionX", profile.background.positionX, 0, 100);
+    setting(background, L"positionY", profile.background.positionY, 0, 100);
 
     auto const areas = document.GetNamedObject(L"areas", JsonObject());
     for (size_t i = 0; i < Keys.size(); ++i) {
         auto& defaults = profile.palette[i];
         auto const area = areas.GetNamedObject(Keys[i], JsonObject());
         auto const color = area.GetNamedString(L"color", FormatRgb(defaults.rgb));
-        auto const opacity = area.GetNamedNumber(L"opacity", defaults.opacity);
         defaults.rgb = ParseRgb(color);
-        defaults.opacity = static_cast<uint32_t>(std::lround(std::clamp(opacity, 0.0, 100.0)));
+        setting(area, L"opacity", defaults.opacity, 0, 100);
+        setting(area, L"blur", profile.surfaceBlur[i], 0, MaxSurfaceBlur);
     }
     return profile;
 }
@@ -208,6 +212,7 @@ JsonObject EncodeProfile(Profile const& profile)
         JsonObject area;
         area.SetNamedValue(L"color", JsonValue::CreateStringValue(FormatRgb(profile.palette[i].rgb)));
         area.SetNamedValue(L"opacity", JsonValue::CreateNumberValue(profile.palette[i].opacity));
+        area.SetNamedValue(L"blur", JsonValue::CreateNumberValue(std::min(profile.surfaceBlur[i], MaxSurfaceBlur)));
         areas.SetNamedValue(Keys[i], area);
     }
     document.SetNamedValue(L"areas", areas);
@@ -456,9 +461,27 @@ LiveProfile::~LiveProfile() = default;
 std::optional<Profile> LiveProfile::Read()
 {
     Lock guard(state->mutex.get(), 0);
-    if (!guard || state->packet->revision == state->revision) return std::nullopt;
+    if (!guard) return std::nullopt;
+    auto& packet = *state->packet;
+    if (packet.captureEditor && (state->editorPid != packet.captureEditor || !state->editor)) {
+        state->editorPid = packet.captureEditor;
+        state->editor = winrt::handle{OpenProcess(SYNCHRONIZE, FALSE, packet.captureEditor)};
+    }
+    if (packet.profile.captureForProfileBlur && (!packet.captureEditor || !state->editor ||
+        WaitForSingleObject(state->editor.get(), 0) != WAIT_TIMEOUT)) {
+        packet.captureEditor = 0;
+        packet.profile.captureForProfileBlur = false;
+        ++packet.revision;
+    }
+    if (!packet.captureEditor) {
+        state->editor.close();
+        state->editorPid = 0;
+    }
+    if (packet.revision == state->revision) return std::nullopt;
     state->revision = state->packet->revision;
-    return state->packet->profile;
+    auto profile = state->packet->profile;
+    for (auto& blur : profile.surfaceBlur) blur = std::min(blur, MaxSurfaceBlur);
+    return profile;
 }
 
 bool SendLiveProfile(Profile const& profile)
@@ -471,9 +494,27 @@ bool SendLiveProfile(Profile const& profile)
     auto* packet = static_cast<LiveProfilePacket*>(MapViewOfFile(mapping.get(), FILE_MAP_WRITE, 0, 0, sizeof(LiveProfilePacket)));
     if (!packet) return false;
     packet->profile = profile;
+    packet->captureEditor = profile.captureForProfileBlur ? GetCurrentProcessId() : 0;
     ++packet->revision;
     UnmapViewOfFile(packet);
     return true;
+}
+
+void StopProfileCapture() noexcept
+{
+    winrt::handle mapping{OpenFileMappingW(FILE_MAP_WRITE, FALSE, MapName)};
+    winrt::handle mutex{OpenMutexW(SYNCHRONIZE | MUTEX_MODIFY_STATE, FALSE, LockName)};
+    if (!mapping || !mutex) return;
+    Lock guard(mutex.get(), 500);
+    if (!guard) return;
+    auto* packet = static_cast<LiveProfilePacket*>(MapViewOfFile(mapping.get(), FILE_MAP_WRITE, 0, 0, sizeof(LiveProfilePacket)));
+    if (!packet) return;
+    if (packet->captureEditor == GetCurrentProcessId()) {
+        packet->captureEditor = 0;
+        packet->profile.captureForProfileBlur = false;
+        ++packet->revision;
+    }
+    UnmapViewOfFile(packet);
 }
 
 }

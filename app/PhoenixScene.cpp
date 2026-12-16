@@ -1,4 +1,5 @@
 #include "PhoenixScene.h"
+#include "Frost.h"
 
 #include <algorithm>
 #include <cmath>
@@ -152,7 +153,28 @@ Area Classify(SceneRect const& bounds, SceneRect const& window, float railWidth,
     return AreaCount;
 }
 
-void TintShadows(std::span<SceneQuad> scene, SceneColor tint, float rail, float navigation, float title, float scale)
+// Collect the same geometry used for the palette. Keep it even at zero
+// strength so a live slider edit needs no redraw from Phoenix.
+void AddRegion(std::vector<BlurRegion>* regions, Area area, SceneRect window, SceneRect bounds,
+               SceneRect clip, float radius = 0)
+{
+    if (!regions) return;
+    auto const left = std::max({0.f, bounds.x, clip.x});
+    auto const top = std::max({0.f, bounds.y, clip.y});
+    auto const right = std::min({window.width, bounds.x + bounds.width, clip.x + clip.width});
+    auto const bottom = std::min({window.height, bounds.y + bounds.height, clip.y + clip.height});
+    if (!(right > left && bottom > top)) return;
+    SceneRect const rect{left, top, right - left, bottom - top};
+    radius = std::isfinite(radius) ? std::clamp(radius, 0.f, std::min(rect.width, rect.height) * .5f) : 0;
+    if (!regions->empty() && regions->back().area == area && regions->back().bounds == rect) {
+        regions->back().radius = std::max(regions->back().radius, radius);
+        return;
+    }
+    regions->push_back({area, rect, radius});
+}
+
+void TintShadows(std::span<SceneQuad> scene, SceneColor tint, float rail, float navigation, float title, float scale,
+                 std::vector<BlurRegion>* regions)
 {
     // Phoenix fades scrolling content into the original opaque background.
     // Find the panels before tinting their fills. Their clips can appear on
@@ -194,6 +216,7 @@ void TintShadows(std::span<SceneQuad> scene, SceneColor tint, float rail, float 
         }
         quad.stops[0] = {{tint.hue, tint.saturation, tint.lightness, 0}, 0};
         quad.stops[1] = {tint, 1};
+        AddRegion(regions, Shadows, window, b, clip, quad.corners[0]);
         if (!tint.alpha) quad.clip.height = 0; // Skip even the gradient shader's alpha dithering.
     }
 }
@@ -344,8 +367,10 @@ void DrawFlame(std::span<SceneQuad> parts, HomeSlot const& slot, uint32_t order,
 }
 
 bool TintScene(std::span<SceneQuad> quads, Profile const& profile, float scale, bool opaque,
-               bool* popupVisible)
+               bool* popupVisible, std::vector<BlurRegion>* regions)
 {
+    if (regions) regions->clear();
+    if (opaque) regions = nullptr;
     if (quads.empty()) return false;
     auto const size = quads.front().bounds;
     if (size.width < 320 * scale || size.height < 210 * scale ||
@@ -373,7 +398,8 @@ bool TintScene(std::span<SceneQuad> quads, Profile const& profile, float scale, 
         }
     }
 
-    TintShadows(quads, colors[Shadows], rail, navigation, title, scale);
+    AddRegion(regions, WindowBase, size, size, size);
+    TintShadows(quads, colors[Shadows], rail, navigation, title, scale, regions);
     auto const split = quads.size() >= 3 && Root(quads[1], size) && Root(quads[2], size) &&
                        Dark(quads[1]) && Dark(quads[2]) && quads[1].order == quads[0].order && quads[2].order == quads[0].order;
     auto const popout = FindProfilePanel(quads, 300, scale, quads[0].order + 1);
@@ -383,12 +409,34 @@ bool TintScene(std::span<SceneQuad> quads, Profile const& profile, float scale, 
     bool const keepAccentColor = profile.palette[DiscordAccent].rgb == DefaultDiscordAccent.rgb;
     bool chatScrim{}, popup{};
     unsigned roots = 0;
+    size_t groupedUntil{};
+    auto const collect = [&](size_t i, Area area) {
+        if (!regions || i < groupedUntil) return;
+        auto const& q = quads[i];
+        auto radius = *std::max_element(q.corners.begin(), q.corners.end());
+        auto clip = q.clip;
+        // Phoenix splits a rounded fill into a center and four narrow strips.
+        // Using their separate masks would leave sharp seams inside the card.
+        if (i + RoundedPanelQuads <= quads.size()) {
+            auto const group = quads.subspan(i, RoundedPanelQuads);
+            if (i == popout || CompleteFill(group)) {
+                clip = q.bounds;
+                for (auto const& part : group)
+                    radius = std::max(radius, *std::max_element(part.corners.begin(), part.corners.end()));
+                groupedUntil = i + RoundedPanelQuads;
+            }
+        }
+        auto const count = regions->size();
+        AddRegion(regions, area, size, q.bounds, clip, radius);
+        if (area == ProfileCard && regions->size() != count) regions->back().source = i;
+    };
     for (size_t i = 0; i < quads.size(); ++i) {
         auto& quad = quads[i];
         if (tintAccent && TintDiscordAccent(quad, colors[DiscordAccent], keepAccentColor)) continue;
         bool const floating = quad.order > quads.front().order;
         if (!Dark(quad, floating ? 0.f : .02f)) continue;
         if (i == fullProfile || (popout && i >= *popout && i < *popout + RoundedPanelQuads)) {
+            collect(i, ProfileCard);
             quad.color = colors[ProfileCard];
             continue;
         }
@@ -409,6 +457,7 @@ bool TintScene(std::span<SceneQuad> quads, Profile const& profile, float scale, 
                               bounds.height >= 38 * scale && quad.color.lightness >= .16f &&
                               quad.color.lightness < .18f;
             if (floating && (menu || tooltip)) {
+                collect(i, Controls);
                 popup = true;
                 auto const opacity = quad.color.alpha;
                 quad.color = colors[Controls];
@@ -427,19 +476,103 @@ bool TintScene(std::span<SceneQuad> quads, Profile const& profile, float scale, 
                 color = LegibleChat(color, !opaque && !chatScrim);
                 chatScrim = true;
             }
+            collect(i, area);
             quad.color = color;
         } else if (split && i == 1) {
             quad.bounds = quad.clip = {0, 0, size.width, title};
             quad.color = colors[TitleBar];
+            collect(i, TitleBar);
         } else if (split && i == 2) {
             quad.bounds = quad.clip = {0, title, rail, size.height - title};
             quad.color = colors[Servers];
+            collect(i, Servers);
         } else {
             quad.color = roots++ == 0 ? base : duplicate;
         }
     }
     if (popupVisible) *popupVisible = popup;
     return true;
+}
+
+// The glass is painted immediately below the original profile fill. The
+// profile tint, foreground text and avatar stay in their normal paint order.
+std::vector<SceneQuad> ProfileGlass(FrostGrid const& grid, BlurRegion const& card, uint32_t order)
+{
+    if (card.area != ProfileCard || !grid.cols || !grid.rows || grid.cols > 128 || grid.rows > 128 ||
+        grid.rgb.size() != (grid.cols + 1) * (grid.rows + 1)) return {};
+    std::vector<SceneQuad> glass;
+    glass.reserve(grid.cols * grid.rows);
+    auto const& b = card.bounds;
+    auto const edge = [](float start, float length, uint32_t n, uint32_t total) {
+        return n == 0 ? start : n == total ? start + length : std::round(start + length * n / total);
+    };
+    for (uint32_t row = 0; row < grid.rows; ++row) {
+        auto const top = edge(b.y, b.height, row, grid.rows);
+        auto const bottom = edge(b.y, b.height, row + 1, grid.rows);
+        for (uint32_t col = 0; col < grid.cols; ++col) {
+            auto const left = edge(b.x, b.width, col, grid.cols);
+            auto const right = edge(b.x, b.width, col + 1, grid.cols);
+            if (!(right > left && bottom > top)) continue;
+            auto const i = row * (grid.cols + 1) + col;
+            auto& cell = glass.emplace_back();
+            cell.order = order;
+            cell.clip = {left, top, right - left, bottom - top};
+            cell.bounds = cell.clip;
+            if ((left < b.x + card.radius || right > b.x + b.width - card.radius) &&
+                (top < b.y + card.radius || bottom > b.y + b.height - card.radius)) {
+                cell.bounds = b;
+                cell.corners.fill(card.radius);
+            }
+            auto const j = i + grid.cols + 1;
+            auto const tl = grid.rgb[i], tr = grid.rgb[i + 1], bl = grid.rgb[j], br = grid.rgb[j + 1];
+            if (tl == tr && tl == bl && tl == br) {
+                cell.color = ToSceneColor({tl, 100});
+                continue;
+            }
+
+            // Fit a single gradient along the strongest direction of RGB change.
+            // This preserves vertical and diagonal ramps with one quad per cell.
+            float mean[3], dx[3], dy[3];
+            float xx = 0, yy = 0, xy = 0;
+            for (int c = 0; c < 3; ++c) {
+                auto channel = [c](uint32_t color) { return float((color >> (8 * c)) & 255); };
+                auto const a = channel(tl), b0 = channel(tr), d = channel(bl), e = channel(br);
+                mean[c] = (a + b0 + d + e) * .25f;
+                dx[c] = ((b0 - a) + (e - d)) * .5f / cell.clip.width;
+                dy[c] = ((d - a) + (e - b0)) * .5f / cell.clip.height;
+                xx += dx[c] * dx[c];
+                yy += dy[c] * dy[c];
+                xy += dx[c] * dy[c];
+            }
+            auto const theta = .5f * std::atan2(2 * xy, xx - yy);
+            auto const nx = xy == 0 ? float(xx >= yy) : std::cos(theta);
+            auto const ny = xy == 0 ? float(xx < yy) : std::sin(theta);
+            auto const span = nx * cell.clip.width + std::abs(ny) * cell.clip.height;
+            auto const rgb = [&](float distance) {
+                uint32_t color = 0;
+                for (int c = 0; c < 3; ++c) {
+                    auto const value = mean[c] + distance * (dx[c] * nx + dy[c] * ny);
+                    color |= static_cast<uint32_t>(std::lround(std::clamp(value, 0.f, 255.f))) << (8 * c);
+                }
+                return color;
+            };
+            auto const start = rgb(-span * .5f), end = rgb(span * .5f);
+            cell.color = ToSceneColor({start, 100});
+            if (start == end) continue;
+
+            // Rounded corners use the full card as bounds, so project the
+            // clipped cell onto the same CSS gradient axis as the full card.
+            auto const& bounds = cell.bounds;
+            auto const length = nx * bounds.width + std::abs(ny) * bounds.height;
+            auto const offset = nx * (left - bounds.x) + ny *
+                (ny >= 0 ? top - bounds.y : bottom - (bounds.y + bounds.height));
+            cell.tag = SceneQuad::LinearGradient;
+            cell.angle = xy == 0 ? (xx >= yy ? 90.f : 180.f) : 90.f + theta * (180.f / 3.14159265f);
+            cell.stops[0] = {cell.color, std::clamp(offset / length, 0.f, 1.f)};
+            cell.stops[1] = {ToSceneColor({end, 100}), std::clamp((offset + span) / length, 0.f, 1.f)};
+        }
+    }
+    return glass;
 }
 
 std::optional<SceneRect> PaintHomeFlame(std::span<SceneQuad> quads, Profile const& profile, float phase)

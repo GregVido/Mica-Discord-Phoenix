@@ -12,6 +12,15 @@ struct SceneColor {
 
 struct SceneRect {
     float x, y, width, height;
+    bool operator==(SceneRect const&) const = default;
+};
+
+struct BlurRegion {
+    Area area;
+    SceneRect bounds;
+    float radius;
+    size_t source{}; // First paint of a floating profile, before its content.
+    bool operator==(BlurRegion const&) const = default;
 };
 
 struct GradientStop {
@@ -39,7 +48,9 @@ static_assert(offsetof(SceneQuad, stops) == 0x44 && offsetof(SceneQuad, borderCo
 static_assert(offsetof(SceneQuad, corners) == 0x80);
 
 bool TintScene(std::span<SceneQuad> quads, Profile const& profile, float scale, bool opaque,
-               bool* popupVisible = nullptr);
+               bool* popupVisible = nullptr, std::vector<BlurRegion>* regions = nullptr);
+struct FrostGrid;
+std::vector<SceneQuad> ProfileGlass(FrostGrid const& grid, BlurRegion const& card, uint32_t order);
 std::optional<SceneRect> PaintHomeFlame(std::span<SceneQuad> quads, Profile const& profile, float phase);
 std::optional<SceneRect> PaintHomeImage(std::vector<SceneQuad>& quads, Profile const& profile,
                                         std::span<uint32_t const> pixels);

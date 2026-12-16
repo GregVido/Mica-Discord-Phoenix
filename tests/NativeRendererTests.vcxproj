@@ -29,6 +29,7 @@
     <ClCompile Include="NativeRendererTests.cpp" />
     <ClCompile Include="..\app\PhoenixLayout.cpp" />
     <ClCompile Include="..\app\PhoenixScene.cpp" />
+    <ClCompile Include="..\app\Frost.cpp" />
     <ClCompile Include="..\app\Profile.cpp" />
     <ClCompile Include="..\app\HomeIcon.cpp" />
     <ClCompile Include="..\app\BackgroundAsset.cpp" />

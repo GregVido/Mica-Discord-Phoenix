@@ -78,6 +78,8 @@ All four screenshots use Acrylic on the same desktop. Select an image to see it 
 
 The monitor follows updates to registered clients. Effects are applied in memory, and each client keeps its original executable and files. If Mica attaches to a window late, use **Restart with effects** to initialize its native backdrop. **Settings** includes optional Windows sign-in and shortcut controls.
 
+Mica follows your Windows display language by default. Choose **Settings → Language** or **Paramètres → Langue** to switch between English and French. Mica remembers your choice. When the Windows display language is set to another language, Mica uses English.
+
 For a registered client, switching from Electron back to Phoenix in Discord’s settings reapplies the saved look automatically. You can close the Mica settings window during the switch. If Phoenix opens before the monitor can apply the full look, Mica waits for Discord to finish starting and reopens it once with the saved profile.
 
 ## Theme library

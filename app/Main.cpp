@@ -1,5 +1,7 @@
 #include "BackgroundAsset.h"
 #include "Launcher.h"
+#include "Localization.h"
+
 #include "Motion.h"
 #include "Profile.h"
 #include "Updates.h"
@@ -34,6 +36,7 @@
 #include <array>
 #include <cmath>
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <string_view>
 #include <utility>
@@ -41,10 +44,14 @@
 
 namespace {
 
+
 using namespace winrt;
 using namespace Microsoft::UI::Xaml;
 using namespace Microsoft::UI::Xaml::Controls;
 using namespace std::chrono_literals;
+using mica::locale::Format;
+using mica::locale::Tr;
+using mica::locale::Preference;
 
 constexpr auto Title = L"Mica Discord Phoenix";
 constexpr std::array Materials{ mica::Material::Acrylic, mica::Material::Mica, mica::Material::MicaAlt, mica::Material::Solid };
@@ -57,6 +64,11 @@ constexpr std::array SurfaceLabels{
     L"Discord accent", L"Shadows",
 };
 static_assert(SurfaceLabels.size() == mica::AreaCount);
+
+hstring LocalizedMessage(hstring const& message)
+{
+    return hstring(mica::locale::Message(message));
+}
 
 TextBlock Text(std::wstring_view value, double size = 14)
 {
@@ -79,7 +91,8 @@ template <typename Handler>
 Button Action(hstring const& label, Handler handler)
 {
     Button button;
-    button.Content(box_value(label));
+    button.Content(Text(label));
+    Automation::AutomationProperties::SetName(button, label);
     button.Click([handler](auto const&, auto const&) { handler(); });
     return button;
 }
@@ -266,13 +279,13 @@ std::optional<std::filesystem::path> SelectFile(HWND owner, bool save, std::wstr
     FILEOPENDIALOGOPTIONS options{};
     check_hresult(dialog->GetOptions(&options));
     check_hresult(dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | (save ? FOS_OVERWRITEPROMPT : FOS_FILEMUSTEXIST)));
-    COMDLG_FILTERSPEC type{L"Mica theme (*.json)", L"*.json"};
+    COMDLG_FILTERSPEC type{Tr(L"Mica theme (*.json)"), L"*.json"};
     if (kind == FileKind::Background) {
-        type = {L"Background images (*.jpg, *.png, *.gif, *.bmp)", L"*.jpg;*.jpeg;*.png;*.gif;*.bmp"};
-        check_hresult(dialog->SetTitle(L"Choose a Discord background"));
+        type = {Tr(L"Background images (*.jpg, *.png, *.gif, *.bmp)"), L"*.jpg;*.jpeg;*.png;*.gif;*.bmp"};
+        check_hresult(dialog->SetTitle(Tr(L"Choose a Discord background")));
     } else if (kind == FileKind::HomeIcon) {
         type = {L"Images (*.png, *.jpg, *.gif, *.bmp)", L"*.png;*.jpg;*.jpeg;*.gif;*.bmp"};
-        check_hresult(dialog->SetTitle(L"Choose a Discord Home icon"));
+        check_hresult(dialog->SetTitle(Tr(L"Choose a Discord Home icon")));
     }
     check_hresult(dialog->SetFileTypes(1, &type));
     if (kind == FileKind::Theme) check_hresult(dialog->SetDefaultExtension(L"json"));
@@ -291,8 +304,17 @@ std::optional<std::filesystem::path> SelectFile(HWND owner, bool save, std::wstr
     return std::filesystem::path(owned.get());
 }
 
+struct EditorState {
+    mica::Profile profile;
+    std::vector<mica::Theme> themes;
+    int themeSelection;
+};
+
 struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
+    Preference preference;
+    std::function<void(Preference)> changeLanguage;
     Window window;
+    ComboBox language;
     RadioButtons materials;
     ComboBox hdr;
     ComboBox preset;
@@ -354,6 +376,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
     bool updatingShortcuts{};
     bool refreshingThemes{};
     bool configuring{};
+    bool installingUpdate{};
 
     struct SurfaceRow {
         ColorPicker picker;
@@ -365,7 +388,9 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
     };
     std::array<SurfaceRow, mica::AreaCount> rows;
 
-    SettingsWindow()
+    SettingsWindow(Preference initialLanguage, std::function<void(Preference)> onLanguageChanged,
+                   std::optional<EditorState> editor = {})
+        : preference(initialLanguage), changeLanguage(std::move(onLanguageChanged))
     {
         window.Title(Title);
         auto hwnd = WindowHandle();
@@ -400,6 +425,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         background.GradientStops().Append(warm);
         background.GradientStops().Append(deep);
         frame.Background(background);
+        frame.Language(mica::locale::French() ? L"fr-FR" : L"en-US");
         Grid particles;
         particles.IsHitTestVisible(false);
         frame.Children().Append(particles);
@@ -427,17 +453,27 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         root.Children().Append(status);
 
         pageViews = {BuildDashboard(), BuildThemes(), BuildSettings()};
+        for (auto const& toggle : {startup, redirect, keepBackdrop, protectChatText, profileCapture}) {
+            toggle.OnContent(box_value(Tr(L"On")));
+            toggle.OffContent(box_value(Tr(L"Off")));
+        }
         for (auto const& page : pageViews) pages.Children().Append(page);
         window.Content(frame);
         mica::motion::Embers(particles, animate);
-        Run(mica::EnsureDiscordMonitor);
-        SetEditor({});
-        Run([this] {
-            auto const startup = mica::LoadStartupProfile(ProfilePath());
-            SetEditor(startup.profile);
-            themes = mica::LoadThemes(ThemesPath());
-            themeSelection = startup.SelectedIndex(themes);
-        });
+        if (editor) {
+            SetEditor(editor->profile);
+            themes = std::move(editor->themes);
+            themeSelection = editor->themeSelection;
+        } else {
+            Run(mica::EnsureDiscordMonitor);
+            SetEditor({});
+            Run([this] {
+                auto const startup = mica::LoadStartupProfile(ProfilePath());
+                SetEditor(startup.profile);
+                themes = mica::LoadThemes(ThemesPath());
+                themeSelection = startup.SelectedIndex(themes);
+            });
+        }
         RefreshThemePicker();
         RefreshPalette();
         liveTimer = window.DispatcherQueue().CreateTimer();
@@ -467,7 +503,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         sessionTimer.Tick([this](auto const&, auto const&) { RefreshClients(); });
         sessionTimer.Start();
         RefreshClients(true);
-        ShowPage(0);
+        ShowPage(editor ? 2 : 0);
         window.Closed([this](auto const&, auto const&) {
             closed = true;
             sessionTimer.Stop();
@@ -501,7 +537,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         wordmark.Children().Append(subtitle);
         brand.Children().Append(wordmark);
         links.Children().Append(brand);
-        constexpr std::array labels{L"Installations", L"Themes", L"Settings"};
+        const std::array labels{L"Installations", Tr(L"Themes"), Tr(L"Settings")};
         constexpr std::array icons{L"\uE7F4", L"\uE790", L"\uE713"};
         for (int i = 0; i < static_cast<int>(labels.size()); ++i) {
             auto row = Horizontal(11);
@@ -557,7 +593,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
 
     UIElement BuildDashboard()
     {
-        auto page = Page(L"Discord installations", L"Choose a detected client to install, restart or remove the effects.");
+        auto page = Page(Tr(L"Discord installations"), Tr(L"Choose a detected client to install, restart or remove the effects."));
         Grid overview;
         overview.ColumnDefinitions().Append(ColumnDefinition());
         ColumnDefinition image;
@@ -579,7 +615,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         setupProgress.Height(20);
         setupProgress.Visibility(Visibility::Collapsed);
         setup.Children().Append(setupProgress);
-        setup.Children().Append(Action(L"Scan again", [this] { RefreshClients(true); }));
+        setup.Children().Append(Action(Tr(L"Scan again"), [this] { RefreshClients(true); }));
         info.Children().Append(setup);
         overview.Children().Append(info);
         auto logo = Flame(91, animate);
@@ -614,7 +650,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         completionDetail.TextAlignment(TextAlignment::Center);
         completionDetail.HorizontalAlignment(HorizontalAlignment::Center);
         result.Children().Append(completionDetail);
-        auto dismiss = Action(L"Done", [this] { completion.Visibility(Visibility::Collapsed); });
+        auto dismiss = Action(Tr(L"Done"), [this] { completion.Visibility(Visibility::Collapsed); });
         dismiss.HorizontalAlignment(HorizontalAlignment::Center);
         dismiss.Margin({0, 7, 0, 0});
         result.Children().Append(dismiss);
@@ -630,32 +666,32 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
 
     UIElement BuildThemes()
     {
-        auto page = Page(L"Themes", L"Preview your changes in Discord and save the look you want to keep.");
+        auto page = Page(Tr(L"Themes"), Tr(L"Preview your changes in Discord and save the look you want to keep."));
         StackPanel library;
         library.Spacing(10);
-        auto apply = IconAction(L"\uE73E", L"Apply to Discord", [this] {
-            Run([this] { Save(); }, L"Theme applied to Discord.");
+        auto apply = IconAction(L"\uE73E", Tr(L"Apply to Discord"), [this] {
+            Run([this] { Save(); }, Tr(L"Theme applied to Discord."));
         }, true);
         Accent(apply);
         apply.HorizontalAlignment(HorizontalAlignment::Right);
-        auto heading = SectionTitle(L"Theme library");
+        auto heading = SectionTitle(Tr(L"Theme library"));
         heading.VerticalAlignment(VerticalAlignment::Center);
         library.Children().Append(ResponsiveColumns(heading, apply, 310));
         themePicker.HorizontalAlignment(HorizontalAlignment::Stretch);
-        Automation::AutomationProperties::SetName(themePicker, L"Theme library");
+        Automation::AutomationProperties::SetName(themePicker, Tr(L"Theme library"));
         themePicker.SelectionChanged([this](auto const&, auto const&) {
             if (!refreshingThemes) SelectTheme(themePicker.SelectedIndex() - 1);
         });
         auto toolbar = Horizontal(5);
         toolbar.HorizontalAlignment(HorizontalAlignment::Right);
-        toolbar.Children().Append(IconAction(L"\uE710", L"New theme", [this] { NameTheme(false); }));
-        toolbar.Children().Append(IconAction(L"\uE8B5", L"Import theme", [this] { Import(); }));
+        toolbar.Children().Append(IconAction(L"\uE710", Tr(L"New theme"), [this] { NameTheme(false); }));
+        toolbar.Children().Append(IconAction(L"\uE8B5", Tr(L"Import theme"), [this] { Import(); }));
         themeActions = Horizontal(5);
         themeActions.Margin({6, 0, 0, 0});
-        themeActions.Children().Append(IconAction(L"\uE74E", L"Save theme changes", [this] { SaveTheme(); }));
-        themeActions.Children().Append(IconAction(L"\uE70F", L"Rename theme", [this] { NameTheme(true); }));
-        themeActions.Children().Append(IconAction(L"\uE896", L"Export theme", [this] { Export(); }));
-        themeActions.Children().Append(IconAction(L"\uE74D", L"Delete theme", [this] { DeleteTheme(); }));
+        themeActions.Children().Append(IconAction(L"\uE74E", Tr(L"Save theme changes"), [this] { SaveTheme(); }));
+        themeActions.Children().Append(IconAction(L"\uE70F", Tr(L"Rename theme"), [this] { NameTheme(true); }));
+        themeActions.Children().Append(IconAction(L"\uE896", Tr(L"Export theme"), [this] { Export(); }));
+        themeActions.Children().Append(IconAction(L"\uE74D", Tr(L"Delete theme"), [this] { DeleteTheme(); }));
         toolbar.Children().Append(themeActions);
         library.Children().Append(ResponsiveColumns(themePicker, toolbar, 555));
         themeHint.FontSize(13);
@@ -666,24 +702,24 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
 
         StackPanel look;
         look.Spacing(11);
-        look.Children().Append(SectionTitle(L"Backdrop and palette"));
-        materials.Header(box_value(L"Backdrop"));
+        look.Children().Append(SectionTitle(Tr(L"Backdrop and palette")));
+        materials.Header(box_value(Tr(L"Backdrop")));
         materials.MaxColumns(2);
-        for (auto label : MaterialLabels) materials.Items().Append(box_value(label));
+        for (auto label : MaterialLabels) materials.Items().Append(box_value(Tr(label)));
         StackPanel materialOptions;
         materialOptions.Spacing(7);
         materialOptions.Children().Append(materials);
-        keepBackdrop.Header(box_value(L"Keep backdrop visible in the background"));
+        keepBackdrop.Header(box_value(Tr(L"Keep backdrop visible in the background")));
         materialOptions.Children().Append(keepBackdrop);
         StackPanel options;
         options.Spacing(7);
-        hdr.Header(box_value(L"HDR text protection"));
-        hdr.Items().Append(box_value(L"Automatic · Solid on HDR"));
-        hdr.Items().Append(box_value(L"Always solid"));
-        hdr.Items().Append(box_value(L"Allow transparency on HDR"));
-        Automation::AutomationProperties::SetHelpText(hdr, L"Transparency on HDR is experimental.");
-        preset.Header(box_value(L"Palette preset"));
-        preset.Items().Append(box_value(L"Custom"));
+        hdr.Header(box_value(Tr(L"HDR text protection")));
+        hdr.Items().Append(box_value(Tr(L"Automatic · Solid on HDR")));
+        hdr.Items().Append(box_value(Tr(L"Always solid")));
+        hdr.Items().Append(box_value(Tr(L"Allow transparency on HDR")));
+        Automation::AutomationProperties::SetHelpText(hdr, Tr(L"Transparency on HDR is experimental."));
+        preset.Header(box_value(Tr(L"Palette preset")));
+        preset.Items().Append(box_value(Tr(L"Custom")));
         for (auto const& item : mica::Presets) preset.Items().Append(box_value(item.name));
         preset.SelectedIndex(0);
         options.Children().Append(preset);
@@ -700,11 +736,11 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         palettePreview = Horizontal(4);
         palettePreview.Margin({0, 3, 0, 7});
         palette.Children().Append(palettePreview);
-        protectChatText.Header(box_value(L"Keep chat text readable"));
+        protectChatText.Header(box_value(Tr(L"Keep chat text readable")));
         Automation::AutomationProperties::SetHelpText(protectChatText,
-            L"Adds a dark layer behind messages and usernames when the main content is translucent.");
+            Tr(L"Adds a dark layer behind messages and usernames when the main content is translucent."));
         palette.Children().Append(protectChatText);
-        auto blurHint = Text(L"Blur softens the background behind each surface. Lower the surface opacity to reveal more detail.", 13);
+        auto blurHint = Text(Tr(L"Blur softens the background behind each surface. Lower the surface opacity to reveal more detail."), 13);
         blurHint.Foreground(Brush(L"#C9B6C7"));
         blurHint.Margin({0, 2, 0, 6});
         palette.Children().Append(blurHint);
@@ -712,7 +748,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
             if (i != mica::DiscordAccent) palette.Children().Append(BuildRow(i));
             if (i == mica::ProfileCard) palette.Children().Append(BuildProfileCapture());
         }
-        auto reset = IconAction(L"\uE72C", L"Reset palette", [this] {
+        auto reset = IconAction(L"\uE72C", Tr(L"Reset palette"), [this] {
             protectChatText.IsOn(mica::Profile{}.protectChatText);
             for (auto const& row : rows) row.blur.Value(0);
             ApplyPreset(mica::Ember);
@@ -720,7 +756,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         reset.Margin({0, 9, 0, 0});
         palette.Children().Append(reset);
         Expander surfaces;
-        surfaces.Header(box_value(L"Surface colors, opacity and blur"));
+        surfaces.Header(box_value(Tr(L"Surface colors, opacity and blur")));
         surfaces.HorizontalAlignment(HorizontalAlignment::Stretch);
         surfaces.HorizontalContentAlignment(HorizontalAlignment::Stretch);
         surfaces.Content(palette);
@@ -730,9 +766,9 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
 
     Border BuildProfileCapture()
     {
-        constexpr auto title = L"Blur Discord content behind profiles";
-        constexpr auto disclosure = L"Samples the active Discord window locally before you open a profile. "
-                                    L"Windows may show a capture border. Nothing is recorded or sent.";
+        const auto title = Tr(L"Blur Discord content behind profiles");
+        auto const disclosure = Tr(L"Samples the active Discord window locally before you open a profile. "
+                                   L"Windows may show a capture border. Nothing is recorded or sent.");
         profileCapture.Header(box_value(title));
         profileCapture.IsOn(false);
         profileCapture.VerticalAlignment(VerticalAlignment::Center);
@@ -761,12 +797,12 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         // A paused session can always be revoked, even with blur at zero.
         profileCapture.IsEnabled(available || profileCapture.IsOn());
         if (available) {
-            profileCaptureHint.Text(profileCapture.IsOn() ? L"Reopen the profile to see the effect. Stops when you close Mica."
-                                                         : L"Optional. Applies only until you close Mica.");
+            profileCaptureHint.Text(profileCapture.IsOn() ? Tr(L"Reopen the profile to see the effect. Stops when you close Mica.")
+                                                         : Tr(L"Optional. Applies only until you close Mica."));
         } else if (profileCapture.IsOn()) {
-            profileCaptureHint.Text(L"Paused at 0 px. Increase profile blur to resume this session.");
+            profileCaptureHint.Text(Tr(L"Paused at 0 px. Increase profile blur to resume this session."));
         } else {
-            profileCaptureHint.Text(L"Set profile blur above 0 px to enable this session-only option.");
+            profileCaptureHint.Text(Tr(L"Set profile blur above 0 px to enable this session-only option."));
         }
     }
 
@@ -795,7 +831,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
     }
 
     Grid BuildWallpaperSlider(wchar_t const* name, wchar_t const* accessibleName, WallpaperField field,
-                              double minimum = 0, double maximum = 100, wchar_t const* unit = L"%")
+                              double minimum = 0, double maximum = 100, wchar_t const* unit = nullptr)
     {
         Slider slider;
         slider.Maximum(maximum);
@@ -803,10 +839,11 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         slider.StepFrequency(1);
         slider.Value(wallpaper.*field);
         Automation::AutomationProperties::SetName(slider, accessibleName);
-        auto amount = Text(std::to_wstring(wallpaper.*field) + unit, 13);
-        slider.ValueChanged([this, field, amount, unit](auto const&, auto const& args) {
+        auto const suffix = unit ? unit : Tr(L"%");
+        auto amount = Text(std::to_wstring(wallpaper.*field) + suffix, 13);
+        slider.ValueChanged([this, field, amount, suffix](auto const&, auto const& args) {
             auto const value = static_cast<uint32_t>(std::lround(args.NewValue()));
-            amount.Text(std::to_wstring(value) + unit);
+            amount.Text(std::to_wstring(value) + suffix);
             if (wallpaper.*field == value) return; // Syncing a saved theme.
             wallpaper.*field = value;
             PositionWallpaperPreview();
@@ -820,19 +857,19 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
     {
         StackPanel settings;
         settings.Spacing(9);
-        auto heading = SectionTitle(L"Background image");
+        auto heading = SectionTitle(Tr(L"Background image"));
         heading.VerticalAlignment(VerticalAlignment::Center);
         auto actions = Horizontal(7);
         actions.HorizontalAlignment(HorizontalAlignment::Right);
-        chooseWallpaper = IconAction(L"\uE8B9", L"Choose image", [this] {
+        chooseWallpaper = IconAction(L"\uE8B9", Tr(L"Choose image"), [this] {
             Run([this] {
                 auto const path = SelectFile(WindowHandle(), false, {}, FileKind::Background);
                 if (path) ImportWallpaper(*path, mica::AppData() / L"backgrounds");
             });
         }, true);
-        Automation::AutomationProperties::SetName(chooseWallpaper, L"Choose background image");
+        Automation::AutomationProperties::SetName(chooseWallpaper, Tr(L"Choose background image"));
         actions.Children().Append(chooseWallpaper);
-        resetWallpaper = IconAction(L"\uE72C", L"Reset blur, zoom and position", [this] {
+        resetWallpaper = IconAction(L"\uE72C", Tr(L"Reset blur, zoom and position"), [this] {
             mica::BackgroundStyle defaults;
             defaults.asset = wallpaper.asset;
             defaults.opacity = wallpaper.opacity;
@@ -841,7 +878,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
             QueueLive();
         });
         actions.Children().Append(resetWallpaper);
-        removeWallpaper = IconAction(L"\uE711", L"Remove background image", [this] {
+        removeWallpaper = IconAction(L"\uE711", Tr(L"Remove background image"), [this] {
             SetWallpaper({});
             QueueLive();
         });
@@ -851,12 +888,12 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         using Style = mica::BackgroundStyle;
         StackPanel controls;
         controls.Spacing(3);
-        controls.Children().Append(BuildWallpaperSlider(L"Opacity", L"Background image opacity", &Style::opacity));
-        auto blur = BuildWallpaperSlider(L"Blur", L"Background image blur in pixels", &Style::blur, 0, 40, L" px");
-        auto zoom = BuildWallpaperSlider(L"Zoom", L"Background image zoom", &Style::zoom, 100, 300);
+        controls.Children().Append(BuildWallpaperSlider(Tr(L"Opacity"), Tr(L"Background image opacity"), &Style::opacity));
+        auto blur = BuildWallpaperSlider(Tr(L"Blur"), Tr(L"Background image blur in pixels"), &Style::blur, 0, 40, L" px");
+        auto zoom = BuildWallpaperSlider(L"Zoom", Tr(L"Background image zoom"), &Style::zoom, 100, 300);
         controls.Children().Append(ResponsiveColumns(blur, zoom, 460));
-        auto horizontal = BuildWallpaperSlider(L"Horizontal", L"Background image horizontal position", &Style::positionX);
-        auto vertical = BuildWallpaperSlider(L"Vertical", L"Background image vertical position", &Style::positionY);
+        auto horizontal = BuildWallpaperSlider(L"Horizontal", Tr(L"Background image horizontal position"), &Style::positionX);
+        auto vertical = BuildWallpaperSlider(L"Vertical", Tr(L"Background image vertical position"), &Style::positionY);
         controls.Children().Append(ResponsiveColumns(horizontal, vertical, 460));
 
         Border preview;
@@ -896,11 +933,11 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
     {
         StackPanel frame;
         frame.Spacing(11);
-        frame.Children().Append(SectionTitle(L"Window frame"));
+        frame.Children().Append(SectionTitle(Tr(L"Window frame")));
 
-        borderMode.Header(box_value(L"Border"));
+        borderMode.Header(box_value(Tr(L"Border")));
         borderMode.Width(125);
-        for (auto label : {L"Default", L"Custom color", L"Hidden"}) {
+        for (auto label : {Tr(L"Default"), Tr(L"Custom color"), Tr(L"Hidden")}) {
             borderMode.Items().Append(box_value(label));
         }
         borderPicker.IsAlphaEnabled(false);
@@ -910,15 +947,15 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         borderSwatch.Flyout(borderFlyout);
         borderSwatch.Width(89);
         borderSwatch.VerticalAlignment(VerticalAlignment::Bottom);
-        Automation::AutomationProperties::SetName(borderSwatch, L"Window border color");
-        ToolTipService::SetToolTip(borderSwatch, box_value(L"Window border color"));
+        Automation::AutomationProperties::SetName(borderSwatch, Tr(L"Window border color"));
+        ToolTipService::SetToolTip(borderSwatch, box_value(Tr(L"Window border color")));
         auto border = Horizontal(8);
         border.Children().Append(borderMode);
         border.Children().Append(borderSwatch);
-        cornerMode.Header(box_value(L"Corners"));
-        Automation::AutomationProperties::SetName(borderMode, L"Window border");
-        Automation::AutomationProperties::SetName(cornerMode, L"Window corners");
-        for (auto label : {L"Default", L"Square", L"Small radius", L"Rounded"}) {
+        cornerMode.Header(box_value(Tr(L"Corners")));
+        Automation::AutomationProperties::SetName(borderMode, Tr(L"Window border"));
+        Automation::AutomationProperties::SetName(cornerMode, Tr(L"Window corners"));
+        for (auto label : {Tr(L"Default"), Tr(L"Square"), Tr(L"Small radius"), Tr(L"Rounded")}) {
             cornerMode.Items().Append(box_value(label));
         }
         auto settings = ResponsiveColumns(border, cornerMode, 375, 1.65);
@@ -963,10 +1000,10 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
     {
         StackPanel card;
         card.Spacing(10);
-        card.Children().Append(SectionTitle(L"Discord Home icon"));
+        card.Children().Append(SectionTitle(Tr(L"Discord Home icon")));
         auto actions = Horizontal(8);
-        for (auto label : {L"Discord logo", L"Animated flame", L"Custom image"}) homeIconMode.Items().Append(box_value(label));
-        Automation::AutomationProperties::SetName(homeIconMode, L"Discord Home icon");
+        for (auto label : {Tr(L"Discord logo"), Tr(L"Animated flame"), Tr(L"Custom image")}) homeIconMode.Items().Append(box_value(label));
+        Automation::AutomationProperties::SetName(homeIconMode, Tr(L"Discord Home icon"));
         homeIconMode.SelectionChanged([this](auto const&, auto const&) {
             if (homeIconMode.SelectedIndex() < 0) return;
             homeIcon.mode = static_cast<mica::HomeIconMode>(homeIconMode.SelectedIndex());
@@ -974,7 +1011,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
             QueueLive();
         });
         actions.Children().Append(homeIconMode);
-        actions.Children().Append(IconAction(L"\uE8B9", L"Choose image", [this] {
+        actions.Children().Append(IconAction(L"\uE8B9", Tr(L"Choose image"), [this] {
             Run([this] {
                 auto const path = SelectFile(WindowHandle(), false, {}, FileKind::HomeIcon);
                 if (!path) return;
@@ -994,16 +1031,32 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
 
     UIElement BuildSettings()
     {
-        auto page = Page(L"Settings", L"Manage Windows shortcuts, diagnostics and app updates.");
+        auto page = Page(Tr(L"Settings"), Tr(L"Manage Windows shortcuts, diagnostics and app updates."));
+        language.Header(box_value(Tr(L"Language")));
+        Automation::AutomationProperties::SetName(language, Tr(L"Language"));
+        language.MinWidth(240);
+        for (auto const label : {Tr(L"System default"), L"Français", L"English"}) {
+            language.Items().Append(box_value(label));
+        }
+        language.SelectedIndex(static_cast<int>(preference));
+        language.SelectionChanged([this](auto const&, auto const&) {
+            auto const selected = language.SelectedIndex();
+            if (closed || selected < 0 || selected == static_cast<int>(preference)) return;
+            auto lifetime = shared_from_this();
+            auto const changed = Run([&] { changeLanguage(static_cast<Preference>(selected)); });
+            if (!changed) language.SelectedIndex(static_cast<int>(preference));
+        });
+        page.Children().Append(Card(language));
+
         StackPanel updates;
         updates.Spacing(9);
-        updates.Children().Append(Text(L"App updates", 21));
-        updateText.Text(L"Checking for updates…");
+        updates.Children().Append(Text(Tr(L"App updates"), 21));
+        updateText.Text(Tr(L"Checking for updates…"));
         updateText.TextWrapping(TextWrapping::Wrap);
         updates.Children().Append(updateText);
         auto actions = Horizontal(9);
-        checkButton = Action(L"Check for updates", [this] { CheckUpdates(true); });
-        installButton = Action(L"Download and install", [this] { InstallUpdate(); });
+        checkButton = Action(Tr(L"Check for updates"), [this] { CheckUpdates(true); });
+        installButton = Action(Tr(L"Download and install"), [this] { InstallUpdate(); });
         installButton.Visibility(Visibility::Collapsed);
         updateProgress.Width(22);
         updateProgress.Height(22);
@@ -1016,21 +1069,21 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
 
         StackPanel shortcuts;
         shortcuts.Spacing(8);
-        shortcuts.Children().Append(Text(L"Windows launch options", 21));
-        shortcuts.Children().Append(Action(L"Create desktop and Start menu shortcuts", [this] {
-            Run(mica::CreateShortcuts, L"Mica shortcuts created.");
+        shortcuts.Children().Append(Text(Tr(L"Windows launch options"), 21));
+        shortcuts.Children().Append(Action(Tr(L"Create desktop and Start menu shortcuts"), [this] {
+            Run(mica::CreateShortcuts, Tr(L"Mica shortcuts created."));
         }));
-        startup.Header(box_value(L"Open themed Discord when signing in"));
-        redirect.Header(box_value(L"Use the Discord shortcut in my Start menu"));
+        startup.Header(box_value(Tr(L"Open themed Discord when signing in")));
+        redirect.Header(box_value(Tr(L"Use the Discord shortcut in my Start menu")));
         Run([this] {
             startup.IsOn(mica::StartAtSignIn());
             redirect.IsOn(mica::UsesDiscordShortcut());
         });
         startup.Toggled([this](auto const&, auto const&) {
-            Toggle(startup, mica::SetStartAtSignIn, L"Windows sign-in setting updated.");
+            Toggle(startup, mica::SetStartAtSignIn, Tr(L"Windows sign-in setting updated."));
         });
         redirect.Toggled([this](auto const&, auto const&) {
-            Toggle(redirect, mica::RedirectDiscordShortcut, L"Discord Start menu shortcut updated.");
+            Toggle(redirect, mica::RedirectDiscordShortcut, Tr(L"Discord Start menu shortcut updated."));
         });
         shortcuts.Children().Append(startup);
         shortcuts.Children().Append(redirect);
@@ -1039,7 +1092,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         StackPanel diagnostics;
         diagnostics.Spacing(8);
         diagnostics.Children().Append(Text(L"Diagnostics", 21));
-        diagnostics.Children().Append(Action(L"Open theme files and launch logs", [this] { Run(mica::OpenDataFolder); }));
+        diagnostics.Children().Append(Action(Tr(L"Open theme files and launch logs"), [this] { Run(mica::OpenDataFolder); }));
         page.Children().Append(Card(diagnostics));
         return Scroll(page);
     }
@@ -1050,11 +1103,11 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
             auto detected = mica::ScanClients();
             if (!force && clients == detected) return;
             clients = std::move(detected);
-            clientCount.Text(clients.empty() ? L"No Discord installations found" :
-                std::to_wstring(clients.size()) + (clients.size() == 1 ? L" Discord client found" : L" Discord clients found"));
+            clientCount.Text(clients.empty() ? std::wstring(Tr(L"No Discord installations found")) :
+                Format(clients.size() == 1 ? L"{} Discord client found" : L"{} Discord clients found", clients.size()));
             if (!configuring) {
-                clientHint.Text(clients.empty() ? L"Install Discord, then scan again." :
-                    L"Effects are applied when the selected client opens through its official launcher.");
+                clientHint.Text(clients.empty() ? Tr(L"Install Discord, then scan again.") :
+                    Tr(L"Effects are applied when the selected client opens through its official launcher."));
             }
             clientRows.Children().Clear();
             for (auto const& client : clients) clientRows.Children().Append(ClientCard(client));
@@ -1065,13 +1118,13 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
                 missing += mica::ChannelLabel(channel);
             }
             if (!missing.empty() && !clients.empty()) {
-                auto note = Text(L"Not installed · " + missing, 13);
+                auto note = Text(Format(L"Not installed · {}", missing), 13);
                 note.Foreground(Brush(L"#BCAABF"));
                 note.Margin({5, 3, 0, 3});
                 clientRows.Children().Append(note);
             }
         } catch (hresult_error const& error) {
-            clientHint.Text(error.message());
+            clientHint.Text(LocalizedMessage(error.message()));
         } catch (std::exception const& error) {
             clientHint.Text(to_hstring(error.what()));
         }
@@ -1081,7 +1134,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
     {
         using mica::ClientState;
         auto const index = static_cast<size_t>(client.state);
-        constexpr std::array names{L"", L" · No effects", L" · Applying effects", L" · Mica active", L" · Window effects only", L" · Electron"};
+        const std::array names{L"", Tr(L" · No effects"), Tr(L" · Applying effects"), Tr(L" · Mica active"), Tr(L" · Window effects only"), L" · Electron"};
         constexpr std::array colors{L"#B39BB8", L"#F4BD81", L"#FFA664", L"#84E2BC", L"#F7D49A", L"#F4BD81"};
         StackPanel body;
         body.Spacing(10);
@@ -1101,7 +1154,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         light.Fill(Brush(colors.at(index)));
         light.VerticalAlignment(VerticalAlignment::Center);
         badge.Children().Append(light);
-        auto state = Text(std::wstring(client.state == ClientState::Closed ? L"Closed" : client.visible ? L"Open" : L"Running in background")
+        auto state = Text(std::wstring(client.state == ClientState::Closed ? Tr(L"Closed") : client.visible ? Tr(L"Open") : Tr(L"Running in background"))
                           + names.at(index), 13);
         state.Foreground(Brush(colors.at(index)));
         state.VerticalAlignment(VerticalAlignment::Center);
@@ -1116,18 +1169,18 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         body.Children().Append(location);
         auto actions = Horizontal(8);
         auto const channel = client.channel;
-        auto launch = Action(L"Open Discord", [this, channel] { Run([channel] { mica::OpenDiscord(channel); }); });
-        auto install = Action(client.configured ? L"Restart with effects" : L"Install effects", [this, channel] { ChangeClient(channel, true); });
+        auto launch = Action(Tr(L"Open Discord"), [this, channel] { Run([channel] { mica::OpenDiscord(channel); }); });
+        auto install = Action(client.configured ? Tr(L"Restart with effects") : Tr(L"Install effects"), [this, channel] { ChangeClient(channel, true); });
         Accent(install);
         install.IsEnabled(!configuring);
         launch.IsEnabled(!configuring);
         actions.Children().Append(install);
         actions.Children().Append(launch);
         if (client.configured) {
-            auto remove = Action(L"Remove effects", [this, channel] { ChangeClient(channel, false); });
+            auto remove = Action(Tr(L"Remove effects"), [this, channel] { ChangeClient(channel, false); });
             remove.IsEnabled(!configuring);
             actions.Children().Append(remove);
-            auto registered = Text(client.state == ClientState::Electron ? L"Applies when Phoenix opens" : L"Effects installed", 12);
+            auto registered = Text(client.state == ClientState::Electron ? Tr(L"Applies when Phoenix opens") : Tr(L"Effects installed"), 12);
             registered.Foreground(Brush(L"#C4ADE2"));
             registered.VerticalAlignment(VerticalAlignment::Center);
             registered.Margin({5, 0, 0, 0});
@@ -1142,11 +1195,12 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         auto lifetime = shared_from_this();
         if (configuring) co_return; // Restart with the saved look, never an unfinished preview.
         configuring = true;
+        language.IsEnabled(false);
         setupProgress.Visibility(Visibility::Visible);
         setupProgress.IsActive(true);
         completion.Visibility(Visibility::Collapsed);
-        clientHint.Text(enable ? L"Waiting for Discord to finish starting, then restarting with your theme…"
-                               : L"Waiting for Discord to finish starting, then removing the effects…");
+        clientHint.Text(enable ? Tr(L"Waiting for Discord to finish starting, then restarting with your theme…")
+                               : Tr(L"Waiting for Discord to finish starting, then removing the effects…"));
         RefreshClients(true);
         apartment_context ui;
         hstring failure;
@@ -1161,6 +1215,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         co_await ui;
         if (closed) co_return;
         configuring = false;
+        language.IsEnabled(!installingUpdate);
         setupProgress.IsActive(false);
         setupProgress.Visibility(Visibility::Collapsed);
         RefreshClients(true);
@@ -1169,15 +1224,15 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         } else if (enable) {
             auto const match = std::ranges::find(clients, channel, &mica::DiscordClient::channel);
             auto const limited = match != clients.end() && match->state == mica::ClientState::WindowOnly;
-            completionTitle.Text(limited ? L"Windows effects installed" : L"Mica is live");
+            completionTitle.Text(limited ? Tr(L"Windows effects installed") : Tr(L"Mica is live"));
             auto const channelName = hstring(mica::ChannelLabel(channel));
-            completionDetail.Text(limited ? channelName + L" restarted with Windows effects. This renderer does not support native surfaces."
-                                          : channelName + L" restarted through its official launcher.");
+            completionDetail.Text(Format(limited ? L"{} restarted with Windows effects. This renderer does not support native surfaces."
+                                                 : L"{} restarted through its official launcher.", std::wstring_view(channelName)));
             completion.Visibility(Visibility::Visible);
             Reveal(completion, animate);
             mica::motion::Celebrate(completionStage, completionFlame, animate);
         } else {
-            SetStatus(L"Effects removed from " + hstring(mica::ChannelLabel(channel)) + L".", InfoBarSeverity::Success);
+            SetStatus(hstring(Format(L"Effects removed from {}.", mica::ChannelLabel(channel))), InfoBarSeverity::Success);
         }
     }
 
@@ -1188,13 +1243,13 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
     {
         refreshingThemes = true;
         themePicker.Items().Clear();
-        themePicker.Items().Append(box_value(L"Current editor"));
+        themePicker.Items().Append(box_value(Tr(L"Current editor")));
         for (auto const& theme : themes) themePicker.Items().Append(box_value(hstring(theme.name)));
         themePicker.SelectedIndex(themeSelection + 1);
         refreshingThemes = false;
         for (auto const& child : themeActions.Children()) child.as<Button>().IsEnabled(themeSelection >= 0);
-        themeHint.Text(themeSelection < 0 ? L"Select a theme to use it at startup, or apply your own settings."
-                                          : L"Selected themes load when Discord starts. Save changes to keep your edits.");
+        themeHint.Text(themeSelection < 0 ? Tr(L"Select a theme to use it at startup, or apply your own settings.")
+                                          : Tr(L"Selected themes load when Discord starts. Save changes to keep your edits."));
     }
 
     void RefreshPalette()
@@ -1204,7 +1259,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         auto const match = std::ranges::find_if(mica::Presets, [&](auto const& item) { return profile.MatchesPreset(item); });
         auto const saved = match == mica::Presets.end() && themeSelection >= 0 &&
                            themes.at(themeSelection).profile.palette == profile.palette;
-        auto const label = saved ? hstring(themes.at(themeSelection).name) : hstring(L"Custom");
+        auto const label = saved ? hstring(themes.at(themeSelection).name) : hstring(Tr(L"Custom"));
         if (unbox_value<hstring>(preset.Items().GetAt(0)) != label) preset.Items().SetAt(0, box_value(label));
         preset.SelectedIndex(match == mica::Presets.end() ? 0 : static_cast<int>(match - mica::Presets.begin()) + 1);
         for (size_t i = 0; i < profile.palette.size(); ++i) {
@@ -1213,7 +1268,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
             chip.Height(13);
             chip.CornerRadius({4, 4, 4, 4});
             chip.Background(Brush(mica::FormatRgb(profile.palette[i].rgb)));
-            ToolTipService::SetToolTip(chip, box_value(SurfaceLabels[i]));
+            ToolTipService::SetToolTip(chip, box_value(Tr(SurfaceLabels[i])));
             palettePreview.Children().Append(chip);
         }
     }
@@ -1258,7 +1313,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         dialog.XamlRoot(root.XamlRoot());
         dialog.Title(box_value(title));
         dialog.PrimaryButtonText(confirm);
-        dialog.CloseButtonText(L"Cancel");
+        dialog.CloseButtonText(Tr(L"Cancel"));
         dialog.DefaultButton(ContentDialogButton::Primary);
         return dialog;
     }
@@ -1269,8 +1324,8 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         if (selected < -1 || selected == themeSelection || selected >= static_cast<int>(themes.size())) co_return;
         try {
             if (themeSelection >= 0 && CurrentProfile() != themes.at(themeSelection).profile) {
-                auto dialog = Dialog(L"Switch themes?", L"Discard edits");
-                dialog.Content(Text(L"The current theme has unsaved edits."));
+                auto dialog = Dialog(Tr(L"Switch themes?"), Tr(L"Discard edits"));
+                dialog.Content(Text(Tr(L"The current theme has unsaved edits.")));
                 auto const choice = co_await dialog.ShowAsync();
                 if (closed) co_return;
                 if (choice != ContentDialogResult::Primary) { RefreshThemePicker(); co_return; }
@@ -1286,12 +1341,12 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         auto const selected = themeSelection;
         if (rename && selected < 0) co_return;
         try {
-            auto dialog = Dialog(rename ? L"Rename theme" : L"Create a theme", rename ? L"Rename" : L"Create");
+            auto dialog = Dialog(rename ? Tr(L"Rename theme") : Tr(L"Create a theme"), rename ? Tr(L"Rename") : Tr(L"Create"));
             TextBox name;
-            name.Header(box_value(L"Theme name"));
+            name.Header(box_value(Tr(L"Theme name")));
             name.MaxLength(64);
             if (rename) name.Text(themes.at(selected).name);
-            else name.PlaceholderText(L"e.g. Amber Night");
+            else name.PlaceholderText(Tr(L"e.g. Amber Night"));
             dialog.Content(name);
             auto const result = co_await dialog.ShowAsync();
             if (closed || result != ContentDialogResult::Primary) co_return;
@@ -1310,7 +1365,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
                     auto const index = static_cast<int>(updated.size()) - 1;
                     StoreThemes(std::move(updated), index);
                 }
-            }, rename ? L"Theme renamed." : L"Theme created.");
+            }, rename ? Tr(L"Theme renamed.") : Tr(L"Theme created."));
         } catch (hresult_error const& error) { SetStatus(error.message(), InfoBarSeverity::Error); }
     }
 
@@ -1321,7 +1376,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
             auto updated = themes;
             updated.at(themeSelection).profile = CurrentProfile();
             StoreThemes(std::move(updated), themeSelection);
-        }, L"Changes saved to your theme library.");
+        }, Tr(L"Changes saved to your theme library."));
     }
 
     fire_and_forget DeleteTheme()
@@ -1330,15 +1385,15 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         auto const selected = themeSelection;
         if (selected < 0) co_return;
         try {
-            auto dialog = Dialog(L"Delete theme?", L"Delete");
-            dialog.Content(Text(L"Remove “" + themes.at(selected).name + L"” and return to your last custom settings?"));
+            auto dialog = Dialog(Tr(L"Delete theme?"), Tr(L"Delete"));
+            dialog.Content(Text(Format(L"Remove “{}” and return to your last custom settings?", themes.at(selected).name)));
             auto const result = co_await dialog.ShowAsync();
             if (closed || result != ContentDialogResult::Primary) co_return;
             Run([this, selected] {
                 auto updated = themes;
                 updated.erase(updated.begin() + selected);
                 StoreThemes(std::move(updated), -1);
-            }, L"Theme deleted.");
+            }, Tr(L"Theme deleted."));
         } catch (hresult_error const& error) { SetStatus(error.message(), InfoBarSeverity::Error); }
     }
 
@@ -1357,7 +1412,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
             updated.push_back(theme);
             auto const index = static_cast<int>(updated.size()) - 1;
             StoreThemes(std::move(updated), index);
-            SetStatus(L"Theme imported into your library.", InfoBarSeverity::Success);
+            SetStatus(Tr(L"Theme imported into your library."), InfoBarSeverity::Success);
         });
     }
 
@@ -1369,7 +1424,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
             auto const path = SelectFile(WindowHandle(), true, theme.name);
             if (!path) return;
             mica::ExportTheme(*path, theme, mica::AppData() / L"icons");
-            SetStatus(L"Theme exported.", InfoBarSeverity::Success);
+            SetStatus(Tr(L"Theme exported."), InfoBarSeverity::Success);
         });
     }
 
@@ -1388,7 +1443,8 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         ColumnDefinition swatchWidth;
         swatchWidth.Width({1, GridUnitType::Auto});
         color.ColumnDefinitions().Append(swatchWidth);
-        auto label = Text(SurfaceLabels[i]);
+        auto const surface = Tr(SurfaceLabels[i]);
+        auto label = Text(surface);
         label.VerticalAlignment(VerticalAlignment::Center);
         auto& controls = rows[i];
         controls.swatch.Width(90);
@@ -1397,11 +1453,11 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         Flyout palette;
         palette.Content(controls.picker);
         controls.swatch.Flyout(palette);
-        Automation::AutomationProperties::SetName(controls.swatch, std::wstring(SurfaceLabels[i]) + L" color");
+        Automation::AutomationProperties::SetName(controls.swatch, Format(L"{} color", surface));
         controls.opacity.Minimum(0);
         controls.opacity.Maximum(100);
         controls.opacity.StepFrequency(1);
-        Automation::AutomationProperties::SetName(controls.opacity, std::wstring(SurfaceLabels[i]) + L" opacity");
+        Automation::AutomationProperties::SetName(controls.opacity, Format(L"{} opacity", surface));
         controls.picker.ColorChanged([this, i](auto const&, auto const& args) {
             PaintSwatch(rows[i].swatch, args.NewColor());
             QueueLive();
@@ -1414,8 +1470,8 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
             StackPanel heading;
             heading.VerticalAlignment(VerticalAlignment::Center);
             heading.Children().Append(label);
-            auto description = Text(i == mica::DiscordAccent ? L"Buttons, banners and highlights"
-                                                             : L"0% hides shadows", 12);
+            auto description = Text(i == mica::DiscordAccent ? Tr(L"Buttons, banners and highlights")
+                                                             : Tr(L"0% hides shadows"), 12);
             description.Foreground(Brush(L"#C9B6C7"));
             heading.Children().Append(description);
             color.Children().Append(heading);
@@ -1426,7 +1482,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
             auto actions = Horizontal(6);
             actions.VerticalAlignment(VerticalAlignment::Center);
             actions.Children().Append(controls.swatch);
-            actions.Children().Append(IconAction(L"\uE72C", L"Restore Discord blue and original opacity", [this] {
+            actions.Children().Append(IconAction(L"\uE72C", Tr(L"Restore Discord blue and original opacity"), [this] {
                 constexpr auto original = mica::DefaultDiscordAccent;
                 SetStyle(mica::DiscordAccent, mica::FormatRgb(original.rgb), original.opacity);
             }));
@@ -1436,16 +1492,16 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
             Grid::SetColumn(controls.swatch, 1);
             color.Children().Append(controls.swatch);
         }
-        auto opacity = SliderRow(L"Opacity", controls.opacity, controls.percentage);
+        auto opacity = SliderRow(Tr(L"Opacity"), controls.opacity, controls.percentage);
         if (i == mica::DiscordAccent) return ResponsiveColumns(color, opacity, 600, 1.4);
 
         controls.blur.Minimum(0);
         controls.blur.Maximum(40);
         controls.blur.StepFrequency(1);
         controls.radius.Text(L"0 px");
-        Automation::AutomationProperties::SetName(controls.blur, std::wstring(SurfaceLabels[i]) + L" blur");
+        Automation::AutomationProperties::SetName(controls.blur, Format(L"{} blur", surface));
         Automation::AutomationProperties::SetHelpText(controls.blur,
-            L"Background blur in pixels. Set to zero to turn it off for this surface.");
+            Tr(L"Background blur in pixels. Set to zero to turn it off for this surface."));
         controls.blur.ValueChanged([this, i](auto const&, auto const& args) {
             rows[i].radius.Text(std::to_wstring(std::lround(args.NewValue())) + L" px");
             if (i == mica::ProfileCard) {
@@ -1454,14 +1510,14 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
             }
             QueueLive();
         });
-        auto blur = SliderRow(L"Blur", controls.blur, controls.radius);
+        auto blur = SliderRow(Tr(L"Blur"), controls.blur, controls.radius);
         auto adjustments = ResponsiveColumns(opacity, blur, 440);
         return ResponsiveColumns(color, adjustments, 730, 0.6);
     }
 
     void SetPercentage(size_t i, double value)
     {
-        rows[i].percentage.Text(std::to_wstring(std::lround(value)) + L"%");
+        rows[i].percentage.Text(std::to_wstring(std::lround(value)) + Tr(L"%"));
     }
 
     void SetStyle(size_t i, std::wstring_view hex, double opacity)
@@ -1529,7 +1585,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         apartment_context ui;
         auto const revision = wallpaperRevision;
         chooseWallpaper.IsEnabled(false);
-        wallpaperHint.Text(L"Loading background…");
+        wallpaperHint.Text(Tr(L"Loading background…"));
         // Validate every frame off the UI thread. Keep the current picture
         // on screen and let the user adjust it while the new file loads.
         std::optional<mica::BackgroundStyle> imported;
@@ -1568,11 +1624,11 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
     void RefreshWallpaperHint()
     {
         if (!mica::HasBackground(wallpaper)) {
-            wallpaperHint.Text(L"Choose a JPG, PNG, GIF or BMP up to 16 MB. The image fills the Discord window.");
+            wallpaperHint.Text(Tr(L"Choose a JPG, PNG, GIF or BMP up to 16 MB. The image fills the Discord window."));
         } else if (materials.SelectedIndex() == 3 || hdr.SelectedIndex() == 1) {
-            wallpaperHint.Text(L"Solid mode hides the background. Choose a translucent backdrop and HDR setting. Theme exports include the image.");
+            wallpaperHint.Text(Tr(L"Solid mode hides the background. Choose a translucent backdrop and HDR setting. Theme exports include the image."));
         } else {
-            wallpaperHint.Text(L"Zoom in to adjust the crop. Blur is shown live in Discord. Theme exports include the original file.");
+            wallpaperHint.Text(Tr(L"Zoom in to adjust the crop. Blur is shown live in Discord. Theme exports include the original file."));
         }
     }
 
@@ -1591,7 +1647,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
                 Streams::FileOpenDisposition::OpenExisting);
             co_await bitmap.SetSourceAsync(stream);
         } catch (hresult_error const&) {
-            if (image.Source() == bitmap) placeholder.Text(L"Preview unavailable");
+            if (image.Source() == bitmap) placeholder.Text(Tr(L"Preview unavailable"));
         }
     }
 
@@ -1629,7 +1685,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         ++wallpaperRevision;
         wallpaper = style;
         bool const selected = mica::HasBackground(wallpaper);
-        wallpaperPlaceholder.Text(selected ? L"" : L"No background image");
+        wallpaperPlaceholder.Text(selected ? L"" : Tr(L"No background image"));
         if (selected) {
             LoadWallpaperPreview(mica::BackgroundAssetPath(mica::AppData() / L"backgrounds", wallpaper),
                                  wallpaperPreview, wallpaperPlaceholder, animate);
@@ -1643,11 +1699,11 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
     void RefreshHomeIconHint()
     {
         if (homeIcon.mode == mica::HomeIconMode::Flame) {
-            homeIconHint.Text(L"Flame color  " + hstring(mica::FormatRgb(homeIcon.rgb)));
+            homeIconHint.Text(Format(L"Flame color  {}", mica::FormatRgb(homeIcon.rgb)));
         } else if (homeIcon.mode == mica::HomeIconMode::Image && homeIcon.asset.front()) {
-            homeIconHint.Text(L"This image is included when you export the theme.");
+            homeIconHint.Text(Tr(L"This image is included when you export the theme."));
         } else {
-            homeIconHint.Text(L"Customize the Home button at the top of the server list. Supports JPG, PNG, GIF and BMP.");
+            homeIconHint.Text(Tr(L"Customize the Home button at the top of the server list. Supports JPG, PNG, GIF and BMP."));
         }
     }
 
@@ -1727,7 +1783,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
 
     void SetStatus(hstring const& message, InfoBarSeverity severity)
     {
-        status.Message(message);
+        status.Message(LocalizedMessage(message));
         status.Severity(severity);
         status.IsOpen(true);
     }
@@ -1745,7 +1801,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         auto lifetime = shared_from_this();
         apartment_context ui;
         SetUpdateBusy(true);
-        updateText.Text(L"Checking GitHub Releases…");
+        updateText.Text(Tr(L"Checking GitHub Releases…"));
         std::optional<mica::Update> result;
         hstring failure;
         co_await resume_background();
@@ -1758,12 +1814,12 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         update = std::move(result);
         installButton.Visibility(update ? Visibility::Visible : Visibility::Collapsed);
         if (update) {
-            updateText.Text(L"Version " + update->tag + L" is available.");
-            if (!interactive) SetStatus(L"An update is available in Settings.", InfoBarSeverity::Informational);
+            updateText.Text(Format(L"Version {} is available.", update->tag));
+            if (!interactive) SetStatus(Tr(L"An update is available in Settings."), InfoBarSeverity::Informational);
         } else if (!failure.empty()) {
-            updateText.Text(L"Update check failed. " + std::wstring(failure));
+            updateText.Text(Format(L"Update check failed. {}", std::wstring_view(LocalizedMessage(failure))));
         } else {
-            updateText.Text(L"You’re up to date.");
+            updateText.Text(Tr(L"You’re up to date."));
         }
     }
 
@@ -1772,13 +1828,15 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         auto lifetime = shared_from_this();
         if (!update) co_return;
         if (mica::SessionActive()) {
-            updateText.Text(L"Quit the Mica-managed Discord session before installing an update.");
+            updateText.Text(Tr(L"Quit the Mica-managed Discord session before installing an update."));
             co_return;
         }
         apartment_context ui;
         auto const release = *update;
         SetUpdateBusy(true);
-        updateText.Text(L"Downloading and verifying the installer…");
+        installingUpdate = true;
+        language.IsEnabled(false);
+        updateText.Text(Tr(L"Downloading and verifying the installer…"));
         std::filesystem::path installer;
         hstring failure;
         co_await resume_background();
@@ -1788,12 +1846,14 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         co_await ui;
         if (closed) co_return;
         SetUpdateBusy(false);
+        installingUpdate = false;
+        language.IsEnabled(!configuring);
         if (!failure.empty()) {
-            updateText.Text(failure);
+            updateText.Text(LocalizedMessage(failure));
             co_return;
         }
         if (mica::SessionActive()) {
-            updateText.Text(L"Quit Discord before running the verified installer.");
+            updateText.Text(Tr(L"Quit Discord before running the verified installer."));
             co_return;
         }
         if (Run([&] { mica::OpenFile(installer); })) window.Close();
@@ -1837,15 +1897,57 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
     Markup::IXamlType GetXamlType(hstring const& name) { return metadata.GetXamlType(name); }
     com_array<Markup::XmlnsDefinition> GetXmlnsDefinitions() { return metadata.GetXmlnsDefinitions(); }
 
+    void SwitchLanguage(Preference preference)
+    {
+        auto const previous = settings;
+        if (mica::locale::IsFrench(preference) == mica::locale::French()) {
+            mica::locale::Save(preference);
+            previous->preference = preference;
+            return;
+        }
+
+        auto const oldWindow = previous->window.AppWindow();
+        auto const position = oldWindow.Position();
+        auto const size = oldWindow.Size();
+        using namespace Microsoft::UI::Windowing;
+        auto const presenter = oldWindow.Presenter().try_as<OverlappedPresenter>();
+        auto const maximized = presenter && presenter.State() == OverlappedPresenterState::Maximized;
+        EditorState editor{previous->CurrentProfile(), previous->themes, previous->themeSelection};
+        std::shared_ptr<SettingsWindow> replacement;
+        mica::locale::Use(preference);
+        try {
+            replacement = std::make_shared<SettingsWindow>(preference, [this](Preference choice) { SwitchLanguage(choice); },
+                                                            std::move(editor));
+            auto const newWindow = replacement->window.AppWindow();
+            if (maximized) {
+                newWindow.Presenter().as<OverlappedPresenter>().Maximize();
+            } else {
+                newWindow.MoveAndResize({position.X, position.Y, size.Width, size.Height});
+            }
+            mica::locale::Save(preference);
+        } catch (...) {
+            if (replacement) replacement->window.Close();
+            mica::locale::Use(previous->preference);
+            throw;
+        }
+        settings = std::move(replacement);
+        settings->window.Activate();
+        previous->window.Close();
+        settings->SendPreview(settings->CurrentProfile());
+        settings->CheckUpdates(false);
+    }
+
     void OnLaunched(LaunchActivatedEventArgs const&)
     {
         try {
             Resources().MergedDictionaries().Append(XamlControlsResources());
-            settings = std::make_shared<SettingsWindow>();
+            auto const preference = mica::locale::Load();
+            mica::locale::Use(preference);
+            settings = std::make_shared<SettingsWindow>(preference, [this](Preference choice) { SwitchLanguage(choice); });
             settings->window.Activate();
             settings->CheckUpdates(false);
         } catch (hresult_error const& error) {
-            MessageBoxW(nullptr, error.message().c_str(), Title, MB_OK | MB_ICONERROR);
+            MessageBoxW(nullptr, LocalizedMessage(error.message()).c_str(), Title, MB_OK | MB_ICONERROR);
             Exit();
         } catch (std::exception const& error) {
             MessageBoxW(nullptr, to_hstring(error.what()).c_str(), Title, MB_OK | MB_ICONERROR);

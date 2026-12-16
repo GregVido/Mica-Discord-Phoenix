@@ -69,6 +69,20 @@ void TestBackgroundPlacement()
     Check(tall.scale == 2 && tall.x == 0 && tall.y == -800, "Portrait photos must crop evenly at top and bottom");
     auto same = mica::CenterBackground(3840, 2160, 1920, 1080);
     Check(same.scale == .5f && same.x == 0 && same.y == 0, "Matching ratios must fill the client without cropping");
+
+    mica::BackgroundStyle style;
+    style.zoom = 200;
+    style.positionX = 25;
+    style.positionY = 75;
+    auto const offset = mica::CenterBackground(400, 200, 200, 100, style);
+    Check(offset.scale == 1 && offset.x == -50 && offset.y == -75,
+          "Zoom must multiply the cover scale and position each axis within its cropped extent");
+    style.zoom = 300;
+    style.positionX = 100;
+    style.positionY = 0;
+    auto const corner = mica::CenterBackground(400, 200, 200, 200, style);
+    Check(corner.scale == 3 && corner.x == -1000 && corner.y == 0,
+          "Top-right positioning must align both edges at maximum zoom");
 }
 
 void TestRelocatedSignatures()
@@ -491,6 +505,56 @@ void TestHomeFlame()
     }
 }
 
+void TestBackgroundAnimation(std::filesystem::path const& directory, std::filesystem::path& file)
+{
+    // Two pixels, red and green palette. Frame two restores its previous contents.
+    // The final frame draws through a transparent red pixel on the left.
+    constexpr uint8_t gif[]{
+        'G', 'I', 'F', '8', '9', 'a', 2, 0, 1, 0, 0x80, 0, 0, 255, 0, 0, 0, 255, 0,
+        0x21, 0xF9, 4,  4,  8, 0, 0, 0, 0x2C, 0, 0, 0, 0, 2, 0, 1, 0, 0, 2, 2, 0x04, 0x0A, 0,
+        0x21, 0xF9, 4, 12, 14, 0, 0, 0, 0x2C, 1, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x4C, 0x01, 0,
+        0x21, 0xF9, 4,  4, 16, 0, 0, 0, 0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x4C, 0x01, 0,
+        0x21, 0xF9, 4,  5, 18, 0, 0, 0, 0x2C, 0, 0, 0, 0, 2, 0, 1, 0, 0, 2, 2, 0x44, 0x0A, 0,
+        0x3B,
+    };
+    auto rejected = [&](std::span<uint8_t const> bytes) {
+        try { mica::StoreBackground(directory, bytes); }
+        catch (winrt::hresult_error const&) { return true; }
+        return false;
+    };
+    Check(rejected(std::span{gif}.first(sizeof(gif) - 1)), "Reject GIFs missing the trailer");
+    auto outside = std::to_array(gif);
+    outside[6] = 1; // Logical screen narrower than the first frame.
+    Check(rejected(outside), "Reject GIF frames extending beyond the logical screen");
+
+    file = mica::BackgroundAssetPath(directory, mica::StoreBackground(directory, gif));
+    mica::BackgroundFrames frames(file);
+    std::vector<uint8_t> const initial{0, 0, 255, 255, 0, 0, 255, 255};
+    Check(frames.Animated() && frames.Pixels().width == 2 && frames.Pixels().height == 1 &&
+          frames.DelayMs() == 80 && frames.Pixels().bgra == initial,
+          "The first GIF frame must be ready with its own delay");
+    frames.Advance();
+    Check(frames.DelayMs() == 140 && frames.Pixels().bgra == std::vector<uint8_t>{0, 0, 255, 255, 0, 255, 0, 255},
+          "Partial frames must keep the previous pixels outside the updated rectangle");
+    frames.Advance();
+    Check(frames.DelayMs() == 160 && frames.Pixels().bgra == std::vector<uint8_t>{0, 255, 0, 255, 0, 0, 255, 255},
+          "GIF disposal 3 must restore the previous rectangle before drawing the next frame");
+    frames.Advance();
+    Check(frames.DelayMs() == 180 && frames.Pixels().bgra == std::vector<uint8_t>{0, 255, 0, 255, 0, 255, 0, 255},
+          "Transparent pixels must leave the underlying frame visible");
+    frames.Advance();
+    Check(frames.DelayMs() == 80 && frames.Pixels().bgra == initial, "GIF playback must wrap to the first frame");
+    std::filesystem::remove(file);
+    auto clear = std::to_array(gif);
+    clear[19 + 23 + 3] = 9; // Second frame uses disposal 2 and a transparent background.
+    file = mica::BackgroundAssetPath(directory, mica::StoreBackground(directory, clear));
+    mica::BackgroundFrames cleared(file);
+    cleared.Advance();
+    cleared.Advance();
+    Check(cleared.Pixels().bgra == std::vector<uint8_t>{0, 255, 0, 255, 0, 0, 0, 0},
+          "GIF disposal 2 must clear just the previous rectangle before compositing");
+}
+
 void TestThemes()
 {
     struct Scratch {
@@ -587,6 +651,16 @@ void TestThemes()
     Check(legacy.SelectedIndex({imported, {L"Copy", imported.profile}}) == -1,
           "Ambiguous older profiles must not pick an arbitrary name");
 
+    std::ofstream(scratch.legacy) << R"({"background":{"opacity":63,"asset":"0123456789abcdef0123456789abcdef"}})";
+    auto const oldImage = mica::LoadProfile(scratch.legacy).background;
+    Check(mica::HasBackground(oldImage) && oldImage.opacity == 63 && oldImage.blur == 0 &&
+          oldImage.zoom == 100 && oldImage.positionX == 50 && oldImage.positionY == 50,
+          "Existing background images must retain their opacity and centered crop without blur");
+    std::ofstream(scratch.legacy) << R"({"background":{"blur":52,"zoom":41,"positionX":-2,"positionY":101}})";
+    auto const limited = mica::LoadProfile(scratch.legacy).background;
+    Check(limited.blur == 40 && limited.zoom == 100 && limited.positionX == 0 && limited.positionY == 100,
+          "Invalid crop and blur settings must stay inside the editor's range");
+
     mica::SaveProfile(scratch.startup, imported.profile);
     Check(mica::LoadStartupProfile(scratch.startup).SelectedIndex({imported}) == -1,
           "An explicit custom choice must stay custom even if the library contains a matching theme");
@@ -644,6 +718,9 @@ void TestThemes()
     std::filesystem::remove(scratch.originalIcon);
     Check(!frames.Update(animated, start, true) && frames.Pixels().empty(), "A missing asset never reuses a stale frame");
 
+    TestBackgroundAnimation(scratch.backgrounds, scratch.originalBackground);
+    std::filesystem::remove(scratch.originalBackground);
+
     // One 24-bit BMP pixel and its row padding, independent of local photos.
     constexpr uint8_t bmp[]{
         'B', 'M', 58, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0,
@@ -657,10 +734,22 @@ void TestThemes()
     Check(invalidRejected, "A truncated background must be rejected before it reaches the renderer");
     profile.background = mica::StoreBackground(scratch.backgrounds, bmp);
     profile.background.opacity = 37;
+    profile.background.blur = 17;
+    profile.background.zoom = 175;
+    profile.background.positionX = 15;
+    profile.background.positionY = 92;
     scratch.originalBackground = mica::BackgroundAssetPath(scratch.backgrounds, profile.background);
+    {
+        mica::BackgroundFrames still(scratch.originalBackground);
+        auto const pixel = std::vector<uint8_t>{0x5A, 0x98, 0xFF, 0xFF};
+        Check(!still.Animated() && still.Pixels().width == 1 && still.Pixels().height == 1 &&
+              still.Pixels().bgra == pixel, "A still background must be ready without an animation timer");
+        still.Advance();
+        Check(still.Pixels().bgra == pixel, "Advancing a still background must preserve its pixels");
+    }
     mica::SaveProfile(scratch.startup, profile, L"Wallpaper");
     Check(mica::LoadStartupProfile(scratch.startup).profile == profile &&
-          mica::LoadProfile(scratch.startup) == profile, "Startup must preserve the background and its opacity");
+          mica::LoadProfile(scratch.startup) == profile, "Startup must preserve the background, opacity, blur and crop");
     Check(!mica::HasBackground(mica::ImportTheme(scratch.startup, scratch.importedAssets).profile.background),
           "Importing a raw profile must not resolve another user's local image ID");
 
@@ -682,7 +771,7 @@ void TestThemes()
           "A custom theme must carry its image independently of the original file");
     profile.homeIcon.asset = shared.profile.homeIcon.asset;
     profile.background.asset = shared.profile.background.asset;
-    Check(shared.profile == profile, "Exporting both images must preserve the rest of the theme");
+    Check(shared.profile == profile, "Exporting both images must preserve the background adjustments and the theme");
     choices.back() = shared;
     select(choices.back());
     mica::SaveThemes(scratch.library, renamed, choices);

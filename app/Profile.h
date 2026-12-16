@@ -79,6 +79,9 @@ struct HomeIconStyle {
 struct BackgroundStyle {
     std::array<wchar_t, 32> asset{};
     uint32_t opacity{85};
+    uint32_t blur{};
+    uint32_t zoom{100};
+    uint32_t positionX{50}, positionY{50};
     bool operator==(BackgroundStyle const&) const = default;
 };
 

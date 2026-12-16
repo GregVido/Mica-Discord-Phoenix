@@ -36,6 +36,8 @@
 #include <chrono>
 #include <memory>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace {
 
@@ -266,7 +268,7 @@ std::optional<std::filesystem::path> SelectFile(HWND owner, bool save, std::wstr
     check_hresult(dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | (save ? FOS_OVERWRITEPROMPT : FOS_FILEMUSTEXIST)));
     COMDLG_FILTERSPEC type{L"Mica theme (*.json)", L"*.json"};
     if (kind == FileKind::Background) {
-        type = {L"Background images (*.jpg, *.png, *.bmp)", L"*.jpg;*.jpeg;*.png;*.bmp"};
+        type = {L"Background images (*.jpg, *.png, *.gif, *.bmp)", L"*.jpg;*.jpeg;*.png;*.gif;*.bmp"};
         check_hresult(dialog->SetTitle(L"Choose a Discord background"));
     } else if (kind == FileKind::HomeIcon) {
         type = {L"Images (*.png, *.jpg, *.gif, *.bmp)", L"*.png;*.jpg;*.jpeg;*.gif;*.bmp"};
@@ -328,12 +330,16 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
     ComboBox homeIconMode;
     TextBlock homeIconHint;
     mica::HomeIconStyle homeIcon;
+    using WallpaperField = uint32_t mica::BackgroundStyle::*;
     mica::BackgroundStyle wallpaper;
-    Media::ImageBrush wallpaperPreview;
+    std::vector<std::pair<Slider, WallpaperField>> wallpaperSliders;
+    Canvas wallpaperViewport;
+    Image wallpaperPreview;
     TextBlock wallpaperPlaceholder;
     TextBlock wallpaperHint;
-    Slider wallpaperOpacity;
-    TextBlock wallpaperPercentage;
+    uint64_t wallpaperRevision{};
+    Button chooseWallpaper{nullptr};
+    Button resetWallpaper{nullptr};
     Button removeWallpaper{nullptr};
     std::vector<mica::DiscordClient> clients;
     std::vector<mica::Theme> themes;
@@ -706,6 +712,46 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         return Scroll(page);
     }
 
+    Grid BuildWallpaperSlider(wchar_t const* name, wchar_t const* accessibleName, WallpaperField field,
+                              double minimum = 0, double maximum = 100, wchar_t const* unit = L"%")
+    {
+        Grid row;
+        row.ColumnSpacing(7);
+        for (auto size : {GridUnitType::Auto, GridUnitType::Star, GridUnitType::Auto}) {
+            ColumnDefinition column;
+            column.Width({1, size});
+            row.ColumnDefinitions().Append(column);
+        }
+        auto label = Text(name, 13);
+        label.MinWidth(66);
+        label.VerticalAlignment(VerticalAlignment::Center);
+        row.Children().Append(label);
+        Slider slider;
+        slider.Maximum(maximum);
+        slider.Minimum(minimum);
+        slider.StepFrequency(1);
+        slider.Value(wallpaper.*field);
+        Automation::AutomationProperties::SetName(slider, accessibleName);
+        auto amount = Text(std::to_wstring(wallpaper.*field) + unit, 13);
+        amount.MinWidth(42);
+        amount.TextAlignment(TextAlignment::Right);
+        amount.VerticalAlignment(VerticalAlignment::Center);
+        slider.ValueChanged([this, field, amount, unit](auto const&, auto const& args) {
+            auto const value = static_cast<uint32_t>(std::lround(args.NewValue()));
+            amount.Text(std::to_wstring(value) + unit);
+            if (wallpaper.*field == value) return; // Syncing a saved theme.
+            wallpaper.*field = value;
+            PositionWallpaperPreview();
+            QueueLive();
+        });
+        Grid::SetColumn(slider, 1);
+        Grid::SetColumn(amount, 2);
+        row.Children().Append(slider);
+        row.Children().Append(amount);
+        wallpaperSliders.emplace_back(slider, field);
+        return row;
+    }
+
     Border BuildWallpaperCard()
     {
         StackPanel settings;
@@ -714,57 +760,40 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         heading.VerticalAlignment(VerticalAlignment::Center);
         auto actions = Horizontal(7);
         actions.HorizontalAlignment(HorizontalAlignment::Right);
-        auto choose = IconAction(L"\uE8B9", L"Choose image", [this] {
+        chooseWallpaper = IconAction(L"\uE8B9", L"Choose image", [this] {
             Run([this] {
                 auto const path = SelectFile(WindowHandle(), false, {}, FileKind::Background);
-                if (!path) return;
-                auto next = mica::StoreBackground(mica::AppData() / L"backgrounds", mica::ReadBackgroundBytes(*path));
-                next.opacity = wallpaper.opacity;
-                SetWallpaper(next);
-                QueueLive();
+                if (path) ImportWallpaper(*path, mica::AppData() / L"backgrounds");
             });
         }, true);
-        Automation::AutomationProperties::SetName(choose, L"Choose background image");
-        actions.Children().Append(choose);
+        Automation::AutomationProperties::SetName(chooseWallpaper, L"Choose background image");
+        actions.Children().Append(chooseWallpaper);
+        resetWallpaper = IconAction(L"\uE72C", L"Reset blur, zoom and position", [this] {
+            mica::BackgroundStyle defaults;
+            defaults.asset = wallpaper.asset;
+            defaults.opacity = wallpaper.opacity;
+            wallpaper = defaults;
+            SyncWallpaperSliders();
+            QueueLive();
+        });
+        actions.Children().Append(resetWallpaper);
         removeWallpaper = IconAction(L"\uE711", L"Remove background image", [this] {
             SetWallpaper({});
             QueueLive();
         });
         actions.Children().Append(removeWallpaper);
-        settings.Children().Append(ResponsiveColumns(heading, actions, 425));
+        settings.Children().Append(ResponsiveColumns(heading, actions, 495));
 
-        Grid opacity;
-        opacity.ColumnSpacing(12);
-        for (auto unit : {GridUnitType::Auto, GridUnitType::Star, GridUnitType::Auto}) {
-            ColumnDefinition column;
-            column.Width({1, unit});
-            opacity.ColumnDefinitions().Append(column);
-        }
-        auto label = Text(L"Opacity");
-        label.VerticalAlignment(VerticalAlignment::Center);
-        opacity.Children().Append(label);
-        wallpaperOpacity.Minimum(0);
-        wallpaperOpacity.Maximum(100);
-        wallpaperOpacity.StepFrequency(1);
-        Automation::AutomationProperties::SetName(wallpaperOpacity, L"Background image opacity");
-        wallpaperOpacity.ValueChanged([this](auto const&, auto const& args) {
-            wallpaper.opacity = static_cast<uint32_t>(std::lround(args.NewValue()));
-            wallpaperPercentage.Text(std::to_wstring(wallpaper.opacity) + L"%");
-            wallpaperPreview.Opacity(wallpaper.opacity / 100.0);
-            QueueLive();
-        });
-        Grid::SetColumn(wallpaperOpacity, 1);
-        opacity.Children().Append(wallpaperOpacity);
-        wallpaperPercentage.Width(44);
-        wallpaperPercentage.TextAlignment(TextAlignment::Right);
-        wallpaperPercentage.VerticalAlignment(VerticalAlignment::Center);
-        Grid::SetColumn(wallpaperPercentage, 2);
-        opacity.Children().Append(wallpaperPercentage);
-        settings.Children().Append(opacity);
-        wallpaperHint.FontSize(13);
-        wallpaperHint.TextWrapping(TextWrapping::Wrap);
-        wallpaperHint.Foreground(Brush(L"#C9B6C7"));
-        settings.Children().Append(wallpaperHint);
+        using Style = mica::BackgroundStyle;
+        StackPanel controls;
+        controls.Spacing(3);
+        controls.Children().Append(BuildWallpaperSlider(L"Opacity", L"Background image opacity", &Style::opacity));
+        auto blur = BuildWallpaperSlider(L"Blur", L"Background image blur in pixels", &Style::blur, 0, 40, L" px");
+        auto zoom = BuildWallpaperSlider(L"Zoom", L"Background image zoom", &Style::zoom, 100, 300);
+        controls.Children().Append(ResponsiveColumns(blur, zoom, 460));
+        auto horizontal = BuildWallpaperSlider(L"Horizontal", L"Background image horizontal position", &Style::positionX);
+        auto vertical = BuildWallpaperSlider(L"Vertical", L"Background image vertical position", &Style::positionY);
+        controls.Children().Append(ResponsiveColumns(horizontal, vertical, 460));
 
         Border preview;
         preview.Height(126);
@@ -773,17 +802,30 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         preview.Background(Brush(L"#1C1722"));
         preview.BorderBrush(Brush(L"#514155"));
         preview.BorderThickness({1, 1, 1, 1});
-        Border image;
+        Grid image;
         image.CornerRadius({9, 9, 9, 9});
-        wallpaperPreview.Stretch(Media::Stretch::UniformToFill);
-        image.Background(wallpaperPreview);
+        wallpaperViewport.SizeChanged([this](auto const&, SizeChangedEventArgs const& args) {
+            Media::RectangleGeometry clip;
+            clip.Rect({0, 0, args.NewSize().Width, args.NewSize().Height});
+            wallpaperViewport.Clip(clip);
+            PositionWallpaperPreview();
+        });
+        wallpaperPreview.Stretch(Media::Stretch::Fill);
+        wallpaperPreview.ImageOpened([this](auto const&, auto const&) { PositionWallpaperPreview(); });
+        wallpaperViewport.Children().Append(wallpaperPreview);
+        image.Children().Append(wallpaperViewport);
         wallpaperPlaceholder.HorizontalAlignment(HorizontalAlignment::Center);
         wallpaperPlaceholder.VerticalAlignment(VerticalAlignment::Center);
         wallpaperPlaceholder.Foreground(Brush(L"#C9B6C7"));
         wallpaperPlaceholder.FontSize(13);
-        image.Child(wallpaperPlaceholder);
+        image.Children().Append(wallpaperPlaceholder);
         preview.Child(image);
-        return Card(ResponsiveColumns(settings, preview, 565, 2.25));
+        settings.Children().Append(ResponsiveColumns(controls, preview, 680, 2.25));
+        wallpaperHint.FontSize(13);
+        wallpaperHint.TextWrapping(TextWrapping::Wrap);
+        wallpaperHint.Foreground(Brush(L"#C9B6C7"));
+        settings.Children().Append(wallpaperHint);
+        return Card(settings);
     }
 
     Border BuildFrameCard()
@@ -1410,24 +1452,67 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         RefreshFramePreview();
     }
 
+    fire_and_forget ImportWallpaper(std::filesystem::path path, std::filesystem::path directory)
+    {
+        auto lifetime = shared_from_this();
+        apartment_context ui;
+        auto const revision = wallpaperRevision;
+        chooseWallpaper.IsEnabled(false);
+        wallpaperHint.Text(L"Loading background…");
+        // Validate every frame off the UI thread. Keep the current picture
+        // on screen and let the user adjust it while the new file loads.
+        std::optional<mica::BackgroundStyle> imported;
+        hstring failure;
+        co_await resume_background();
+        auto const apartment = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        try {
+            if (apartment != RPC_E_CHANGED_MODE) check_hresult(apartment);
+            imported = mica::StoreBackground(directory, mica::ReadBackgroundBytes(path));
+        } catch (hresult_error const& error) { failure = error.message(); }
+        catch (std::exception const& error) { failure = to_hstring(error.what()); }
+        if (SUCCEEDED(apartment)) CoUninitialize();
+        co_await ui;
+        if (!closed) chooseWallpaper.IsEnabled(true);
+        if (closed || revision != wallpaperRevision) {
+            // A theme switch or removal superseded this selection.
+            if (imported) {
+                std::error_code ignored;
+                std::filesystem::remove(mica::BackgroundAssetPath(directory, *imported), ignored);
+            }
+            co_return;
+        }
+        if (!imported) {
+            RefreshWallpaperHint();
+            SetStatus(failure, InfoBarSeverity::Error);
+            co_return;
+        }
+        Run([&] {
+            auto next = wallpaper;
+            next.asset = imported->asset;
+            SetWallpaper(next);
+            QueueLive();
+        });
+    }
+
     void RefreshWallpaperHint()
     {
         if (!mica::HasBackground(wallpaper)) {
-            wallpaperHint.Text(L"Choose a JPG, PNG or BMP up to 16 MB. The image fills the Discord window.");
+            wallpaperHint.Text(L"Choose a JPG, PNG, GIF or BMP up to 16 MB. The image fills the Discord window.");
         } else if (materials.SelectedIndex() == 3 || hdr.SelectedIndex() == 1) {
             wallpaperHint.Text(L"Solid mode hides the background. Choose a translucent backdrop and HDR setting. Theme exports include the image.");
         } else {
-            wallpaperHint.Text(L"Lower surface opacity to reveal more of the image. Theme exports include the original file.");
+            wallpaperHint.Text(L"Zoom in to adjust the crop. Blur is shown live in Discord. Theme exports include the original file.");
         }
     }
 
     // Load the private asset by content, independent of its extension. Each
     // selection has a separate bitmap so an old decode cannot replace a new one.
-    static fire_and_forget LoadWallpaperPreview(std::filesystem::path path, Media::ImageBrush brush, TextBlock placeholder)
+    static fire_and_forget LoadWallpaperPreview(std::filesystem::path path, Image image, TextBlock placeholder, bool playAnimation)
     {
         Media::Imaging::BitmapImage bitmap;
         bitmap.DecodePixelWidth(480);
-        brush.ImageSource(bitmap);
+        bitmap.AutoPlay(playAnimation);
+        image.Source(bitmap);
         try {
             using namespace Windows::Storage;
             auto stream = co_await Streams::FileRandomAccessStream::OpenAsync(
@@ -1435,24 +1520,52 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
                 Streams::FileOpenDisposition::OpenExisting);
             co_await bitmap.SetSourceAsync(stream);
         } catch (hresult_error const&) {
-            if (brush.ImageSource() == bitmap) placeholder.Text(L"Preview unavailable");
+            if (image.Source() == bitmap) placeholder.Text(L"Preview unavailable");
         }
+    }
+
+    void PositionWallpaperPreview()
+    {
+        wallpaperPreview.Opacity(wallpaper.opacity / 100.0);
+        auto const source = wallpaperPreview.Source();
+        if (!source) return;
+        auto const bitmap = source.as<Media::Imaging::BitmapImage>();
+        double const w = wallpaperViewport.ActualWidth(), h = wallpaperViewport.ActualHeight();
+        if (!bitmap.PixelWidth() || !bitmap.PixelHeight() || !w || !h) return;
+        // Cover the viewport, then align only the overflow along each axis.
+        auto const scale = std::max(w / bitmap.PixelWidth(), h / bitmap.PixelHeight()) * wallpaper.zoom / 100.0;
+        auto const width = bitmap.PixelWidth() * scale, height = bitmap.PixelHeight() * scale;
+        wallpaperPreview.Width(width);
+        wallpaperPreview.Height(height);
+        Canvas::SetLeft(wallpaperPreview, (w - width) * wallpaper.positionX / 100.0);
+        Canvas::SetTop(wallpaperPreview, (h - height) * wallpaper.positionY / 100.0);
+    }
+
+    void SyncWallpaperSliders()
+    {
+        bool const selected = mica::HasBackground(wallpaper);
+        for (auto const& [slider, field] : wallpaperSliders) {
+            slider.IsEnabled(selected);
+            slider.Value(wallpaper.*field);
+        }
+        resetWallpaper.IsEnabled(selected);
+        removeWallpaper.IsEnabled(selected);
+        PositionWallpaperPreview();
     }
 
     void SetWallpaper(mica::BackgroundStyle const& style)
     {
+        ++wallpaperRevision;
         wallpaper = style;
         bool const selected = mica::HasBackground(wallpaper);
-        wallpaperOpacity.IsEnabled(selected);
-        removeWallpaper.IsEnabled(selected);
-        wallpaperOpacity.Value(wallpaper.opacity);
         wallpaperPlaceholder.Text(selected ? L"" : L"No background image");
         if (selected) {
             LoadWallpaperPreview(mica::BackgroundAssetPath(mica::AppData() / L"backgrounds", wallpaper),
-                                 wallpaperPreview, wallpaperPlaceholder);
+                                 wallpaperPreview, wallpaperPlaceholder, animate);
         } else {
-            wallpaperPreview.ImageSource(nullptr);
+            wallpaperPreview.Source(nullptr);
         }
+        SyncWallpaperSliders();
         RefreshWallpaperHint();
     }
 

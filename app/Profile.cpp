@@ -30,8 +30,8 @@ namespace {
 using namespace winrt;
 using namespace Windows::Data::Json;
 // The shared packet embeds Profile, so layout changes require a new mapping and lock.
-constexpr auto MapName = L"Local\\MicaDiscordPhoenix.LiveProfile.8";
-constexpr auto LockName = L"Local\\MicaDiscordPhoenix.LiveProfileLock.8";
+constexpr auto MapName = L"Local\\MicaDiscordPhoenix.LiveProfile.9";
+constexpr auto LockName = L"Local\\MicaDiscordPhoenix.LiveProfileLock.9";
 constexpr auto ThemeFormat = L"mica-discord-phoenix-theme";
 constexpr size_t MaxThemes = 128;
 constexpr std::array Keys{L"Window", L"Title", L"Servers", L"Channels", L"Chat", L"Members", L"Composer", L"Account", L"Controls", L"ProfileCard", L"DiscordAccent", L"Shadows"};
@@ -151,8 +151,15 @@ Profile DecodeProfile(JsonObject const& document)
     auto const background = document.GetNamedObject(L"background", JsonObject());
     auto const picture = background.GetNamedString(L"asset", L"");
     if (ValidIconAsset(picture)) std::ranges::copy(picture, profile.background.asset.begin());
-    auto const visibility = background.GetNamedNumber(L"opacity", profile.background.opacity);
-    profile.background.opacity = static_cast<uint32_t>(std::lround(std::clamp(visibility, 0.0, 100.0)));
+    auto const setting = [&](wchar_t const* name, uint32_t& value, double minimum, double maximum) {
+        auto const number = background.GetNamedNumber(name, value);
+        value = static_cast<uint32_t>(std::lround(std::clamp(number, minimum, maximum)));
+    };
+    setting(L"opacity", profile.background.opacity, 0, 100);
+    setting(L"blur", profile.background.blur, 0, 40);
+    setting(L"zoom", profile.background.zoom, 100, 300);
+    setting(L"positionX", profile.background.positionX, 0, 100);
+    setting(L"positionY", profile.background.positionY, 0, 100);
 
     auto const areas = document.GetNamedObject(L"areas", JsonObject());
     for (size_t i = 0; i < Keys.size(); ++i) {
@@ -187,6 +194,10 @@ JsonObject EncodeProfile(Profile const& profile)
     document.SetNamedValue(L"homeIcon", icon);
     JsonObject background;
     background.SetNamedValue(L"opacity", JsonValue::CreateNumberValue(std::min(profile.background.opacity, 100u)));
+    background.SetNamedValue(L"blur", JsonValue::CreateNumberValue(std::min(profile.background.blur, 40u)));
+    background.SetNamedValue(L"zoom", JsonValue::CreateNumberValue(std::clamp(profile.background.zoom, 100u, 300u)));
+    background.SetNamedValue(L"positionX", JsonValue::CreateNumberValue(std::min(profile.background.positionX, 100u)));
+    background.SetNamedValue(L"positionY", JsonValue::CreateNumberValue(std::min(profile.background.positionY, 100u)));
     if (HasBackground(profile.background)) {
         auto const& picture = profile.background.asset;
         background.SetNamedValue(L"asset", JsonValue::CreateStringValue(hstring(picture.data(), static_cast<uint32_t>(picture.size()))));

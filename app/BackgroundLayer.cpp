@@ -7,6 +7,7 @@
 #include <winrt/base.h>
 
 #include <atomic>
+#include <chrono>
 #include <mutex>
 #include <thread>
 
@@ -15,6 +16,8 @@ namespace {
 
 using winrt::check_hresult;
 using winrt::com_ptr;
+using Clock = std::chrono::steady_clock;
+using namespace std::chrono_literals;
 
 struct Request {
     HWND owner{};
@@ -36,10 +39,14 @@ public:
             if (SUCCEEDED(result)) break;
         }
         check_hresult(result);
-        check_hresult(DCompositionCreateDevice(gpu.as<IDXGIDevice>().get(), IID_PPV_ARGS(device.put())));
+        check_hresult(DCompositionCreateDevice3(gpu.as<IDXGIDevice>().get(), IID_PPV_ARGS(device.put())));
+        check_hresult(device->CreateVisual(root.put()));
+        check_hresult(device->CreateVisual(viewport.put()));
         check_hresult(device->CreateVisual(visual.put()));
+        check_hresult(root->AddVisual(viewport.get(), FALSE, nullptr));
+        check_hresult(viewport->AddVisual(visual.get(), FALSE, nullptr));
         check_hresult(device->CreateEffectGroup(opacity.put()));
-        check_hresult(visual->SetEffect(opacity.get()));
+        check_hresult(viewport->SetEffect(opacity.get()));
         check_hresult(visual->SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR));
         SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(owner));
         child = CreateWindowExW(WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP | WS_EX_NOACTIVATE | WS_EX_NOPARENTNOTIFY,
@@ -63,44 +70,89 @@ public:
         return SUCCEEDED(device->CheckDeviceState(&valid)) && valid && SUCCEEDED(gpu->GetDeviceRemovedReason());
     }
 
-    void Update(BackgroundStyle const& style)
+    DWORD Update(BackgroundStyle const& style)
     {
         if (!target) {
             check_hresult(device->CreateTargetForHwnd(child, TRUE, target.put()));
-            check_hresult(target->SetRoot(visual.get()));
+            check_hresult(target->SetRoot(root.get()));
         }
         RECT area{};
-        if (!GetClientRect(owner, &area) || area.right <= 0 || area.bottom <= 0 || IsIconic(owner)) return;
+        if (!IsWindowVisible(owner) || IsIconic(owner) || !GetClientRect(owner, &area) ||
+            area.right <= 0 || area.bottom <= 0) return 150;
         bool const resized = width != area.right || height != area.bottom;
         bool const changed = style.asset != current.asset;
-        if (!resized && current == style) return;
-        if (changed) Upload(LoadBackgroundPixels(BackgroundAssetPath(AppData() / L"backgrounds", style)));
-        if (resized || changed) {
+        bool const frameDue = frames && Clock::now() >= nextFrame;
+        if (!resized && current == style && !frameDue) return NextWake();
+
+        if (changed) {
+            frames.emplace(BackgroundAssetPath(AppData() / L"backgrounds", style));
+            Upload(frames->Pixels());
+            if (frames->Animated()) nextFrame = Clock::now() + std::chrono::milliseconds(frames->DelayMs());
+            else frames.reset();
+        } else if (frameDue) {
+            frames->Advance();
+            Upload(frames->Pixels());
+            auto const delay = std::chrono::milliseconds(frames->DelayMs());
+            nextFrame += delay;
+            // After a minimize or a slow frame, resume without a burst of uploads.
+            if (auto now = Clock::now(); nextFrame <= now) nextFrame = now + delay;
+        }
+        if (resized) {
+            D2D_RECT_F const clip{0, 0, static_cast<float>(area.right), static_cast<float>(area.bottom)};
+            check_hresult(viewport->SetClip(clip));
+        }
+        if (resized || changed || style.zoom != current.zoom || style.positionX != current.positionX ||
+            style.positionY != current.positionY) {
             auto const fit = CenterBackground(static_cast<float>(imageWidth), static_cast<float>(imageHeight),
-                                              static_cast<float>(area.right), static_cast<float>(area.bottom));
+                                              static_cast<float>(area.right), static_cast<float>(area.bottom), style);
             D2D_MATRIX_3X2_F transform{};
             transform._11 = transform._22 = fit.scale;
             transform._31 = fit.x;
             transform._32 = fit.y;
             check_hresult(visual->SetTransform(transform));
         }
-        check_hresult(opacity->SetOpacity(std::min(style.opacity, 100u) / 100.f));
+        if (style.blur != current.blur) {
+            // Blur the cropped viewport, in window pixels, so zooming does
+            // not change blur strength or allocate a zoom-sized filter.
+            if (style.blur) {
+                if (!blur) {
+                    check_hresult(device.as<IDCompositionDevice3>()->CreateGaussianBlurEffect(blur.put()));
+                    check_hresult(blur->SetBorderMode(D2D1_BORDER_MODE_HARD));
+                }
+                check_hresult(blur->SetStandardDeviation(static_cast<float>(std::min(style.blur, 40u))));
+                if (!current.blur) check_hresult(root->SetEffect(blur.get()));
+            } else {
+                check_hresult(root->SetEffect(nullptr));
+            }
+        }
+        if (changed || style.opacity != current.opacity)
+            check_hresult(opacity->SetOpacity(std::min(style.opacity, 100u) / 100.f));
         check_hresult(device->Commit());
         if (resized && !SetWindowPos(child, HWND_BOTTOM, 0, 0, area.right, area.bottom,
                                      SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW)) winrt::throw_last_error();
         width = area.right;
         height = area.bottom;
         current = style;
+        return NextWake();
     }
 
 private:
-    // Upload once per selection. Resizing and opacity edits only update
-    // compositor properties, without decoding or copying the photo again.
+    DWORD NextWake() const
+    {
+        if (!frames) return 32;
+        auto const remaining = std::chrono::ceil<std::chrono::milliseconds>(nextFrame - Clock::now());
+        return static_cast<DWORD>(std::clamp(remaining, 1ms, 32ms).count());
+    }
+
+    // Keep one GPU surface across frames. No uploads are needed for slider edits.
     void Upload(BackgroundPixels const& image)
     {
-        com_ptr<IDCompositionSurface> surface;
-        check_hresult(device->CreateSurface(image.width, image.height, DXGI_FORMAT_B8G8R8A8_UNORM,
-                                             DXGI_ALPHA_MODE_PREMULTIPLIED, surface.put()));
+        bool const allocate = !surface || image.width != imageWidth || image.height != imageHeight;
+        if (allocate) {
+            surface = nullptr;
+            check_hresult(device->CreateSurface(image.width, image.height, DXGI_FORMAT_B8G8R8A8_UNORM,
+                                                 DXGI_ALPHA_MODE_PREMULTIPLIED, surface.put()));
+        }
         POINT origin{};
         com_ptr<IDXGISurface> destination;
         check_hresult(surface->BeginDraw(nullptr, IID_PPV_ARGS(destination.put()), &origin));
@@ -110,7 +162,7 @@ private:
                                    image.bgra.data(), image.width * 4, 0);
         destination = nullptr;
         check_hresult(surface->EndDraw());
-        check_hresult(visual->SetContent(surface.get()));
+        if (allocate) check_hresult(visual->SetContent(surface.get()));
         imageWidth = image.width;
         imageHeight = image.height;
     }
@@ -120,11 +172,15 @@ private:
     LONG width{}, height{};
     UINT imageWidth{}, imageHeight{};
     BackgroundStyle current;
+    std::optional<BackgroundFrames> frames;
+    Clock::time_point nextFrame{};
     com_ptr<ID3D11Device> gpu;
     com_ptr<ID3D11DeviceContext> context;
     com_ptr<IDCompositionDevice> device;
     com_ptr<IDCompositionTarget> target;
-    com_ptr<IDCompositionVisual> visual;
+    com_ptr<IDCompositionVisual> root, viewport, visual;
+    com_ptr<IDCompositionSurface> surface;
+    com_ptr<IDCompositionGaussianBlurEffect> blur;
     com_ptr<IDCompositionEffectGroup> opacity;
 };
 
@@ -171,22 +227,25 @@ struct BackgroundLayer::State {
                 std::scoped_lock lock(mutex);
                 next = latest;
             }
+            DWORD wait = INFINITE;
             if (!next.owner || !IsWindow(next.owner)) {
                 surface.reset();
                 rejected = {};
-            } else if (rejected != next || GetTickCount64() >= retry) {
+            } else if (rejected == next && GetTickCount64() < retry) {
+                wait = 5000;
+            } else {
                 try {
                     if (!surface || !surface->Current(next.owner)) surface.emplace(next.owner);
-                    surface->Update(next.style);
+                    wait = surface->Update(next.style);
                     rejected = {};
                 } catch (...) {
                     surface.reset();
                     if (rejected != next) failed = true;
                     rejected = next;
                     retry = GetTickCount64() + 5000;
+                    wait = 5000;
                 }
             }
-            DWORD const wait = surface ? 32 : (rejected.owner ? 5000 : INFINITE);
             if (MsgWaitForMultipleObjectsEx(1, &event, wait, QS_ALLINPUT,
                                             MWMO_INPUTAVAILABLE) == WAIT_FAILED) winrt::throw_last_error();
         }

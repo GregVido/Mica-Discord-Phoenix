@@ -705,17 +705,15 @@ private:
         auto const elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - started);
         auto const phase = animateHome ? static_cast<float>(elapsed.count() % 1920) / 1920.f : 0.f;
         restoreThread = id;
-        homeTile = PaintHomeImage(modified, profile, homeImage.Pixels());
-        auto const photoSize = modified.size();
         glass.Paint(modified, blurRegions, profile, background);
-        bool const frosted = modified.size() > photoSize;
-        if (frosted && !homeTile) homeTile = PaintHomeFlame(modified, profile, phase);
-        if ((!frosted && !homeTile) || !imageSurface.Prepare(process.get(), sceneList, list, modified)) {
-            if (frosted) {
+        homeTile = profile.homeIcon.mode == HomeIconMode::Flame ? AddHomeFlame(modified, profile, phase)
+                                                               : PaintHomeImage(modified, profile, homeImage.Pixels());
+        bool const augmented = modified.size() > list.length;
+        if (!augmented || !imageSurface.Prepare(process.get(), sceneList, list, modified)) {
+            if (augmented) {
                 modified = original;
                 TintScene(modified, profile, scale, !translucent || !lowerHidden);
             }
-            modified.resize(list.length);
             homeTile = PaintHomeFlame(modified, profile, phase);
             restoreAddress = list.address;
             SIZE_T written{};

@@ -49,13 +49,15 @@ inline bool RefreshCachedTiles(HWND window)
 inline bool RequestRepaint(HWND window, PaintRequest request, bool popupVisible)
 {
     if (request == PaintRequest::None || IsIconic(window)) return false;
-    // Resizing the swap chain between Home frames can leave a black frame
-    // when a tooltip fades. Only an explicit theme edit needs a tile reset.
-    bool const complete = request != PaintRequest::Preview ||
-                          (!popupVisible && CanRefreshTiles(window) && RefreshCachedTiles(window));
-    PostMessageW(window, GpuiForceFrame, 0, 0);
+    // Hover may have started since the render thread queued this request.
+    // Leave popup painting to Discord until its own interaction finishes.
+    if (request == PaintRequest::Animation || request == PaintRequest::Preview) {
+        if (popupVisible || !CanRefreshTiles(window)) return false;
+    }
+    if (request == PaintRequest::Preview && !RefreshCachedTiles(window)) return false;
+    if (!PostMessageW(window, GpuiForceFrame, 0, 0)) return false;
     RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_INTERNALPAINT | RDW_NOERASE);
-    return complete;
+    return true;
 }
 
 }

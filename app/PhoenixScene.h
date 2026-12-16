@@ -52,6 +52,7 @@ bool TintScene(std::span<SceneQuad> quads, Profile const& profile, float scale, 
 struct FrostGrid;
 std::vector<SceneQuad> ProfileGlass(FrostGrid const& grid, BlurRegion const& card, uint32_t order);
 std::optional<SceneRect> PaintHomeFlame(std::span<SceneQuad> quads, Profile const& profile, float phase);
+std::optional<SceneRect> AddHomeFlame(std::vector<SceneQuad>& quads, Profile const& profile, float phase);
 std::optional<SceneRect> PaintHomeImage(std::vector<SceneQuad>& quads, Profile const& profile,
                                         std::span<uint32_t const> pixels);
 

@@ -37,14 +37,14 @@ void TestAnimationRepaint()
                                 nullptr, nullptr, type.hInstance, nullptr);
     Check(window != nullptr, "Create a hidden repaint test window");
     SetWindowLongPtrW(window, GWLP_USERDATA, 0); // Ignore initial layout.
-    bool requested = true;
     using mica::PaintRequest;
     auto verifyPaint = [&](PaintRequest paint, bool popup) {
+        bool const expected = paint == PaintRequest::Frame || !popup;
         bool const complete = mica::RequestRepaint(window, paint, popup);
-        Check(complete == (paint != PaintRequest::Preview), "Only a live preview can need a deferred reset");
-        // A hidden window can suppress WM_PAINT. The frame request must still be queued.
+        Check(complete == expected, "Animation and theme previews must defer while a popup is open");
         MSG msg{};
-        if (!PeekMessageW(&msg, window, mica::GpuiForceFrame, mica::GpuiForceFrame, PM_REMOVE)) requested = false;
+        auto const requested = PeekMessageW(&msg, window, mica::GpuiForceFrame, mica::GpuiForceFrame, PM_REMOVE);
+        Check((requested != FALSE) == expected, "A deferred repaint must leave the popup frame untouched");
         for (UINT message : {WM_SIZE, WM_ERASEBKGND}) {
             while (PeekMessageW(&msg, window, message, message, PM_REMOVE)) DispatchMessageW(&msg);
         }
@@ -59,7 +59,6 @@ void TestAnimationRepaint()
     bool const disturbed = GetWindowLongPtrW(window, GWLP_USERDATA) != 0;
     DestroyWindow(window);
     UnregisterClassW(type.lpszClassName, type.hInstance);
-    Check(requested, "Each repaint must request a frame");
     Check(!disturbed, "Animation frames and open popups must never resize or erase the client");
 }
 
@@ -493,8 +492,31 @@ void TestHomeFlame()
     auto obscured = makeScene(1, 0);
     obscured.back() = obscured.front();
     obscured.back().order = 5;
-    obscured.back().color.alpha = .6f;
-    Check(unchanged(obscured) && unchanged(makeScene(1, 40)), "Do not draw over a modal or a hidden button");
+    obscured.back().color.alpha = 1.f;
+    Check(unchanged(obscured) && unchanged(makeScene(1, 40)), "Skip Home under an opaque overlay or outside the scroll area");
+    auto modal = obscured;
+    modal.back().color.alpha = .6f;
+    std::vector<mica::SceneQuad> settings(modal.begin(), modal.end());
+    auto sheet = modal.back();
+    sheet.bounds = sheet.clip = {41, 40, 1018, 550};
+    settings.push_back(sheet);
+    auto const underSettings = mica::AddHomeFlame(settings, profile, .5f);
+    Check(underSettings && settings.size() == modal.size() + 13 &&
+          settings[modal.size() - 1].bounds == *underSettings &&
+          settings[modal.size() - 1].order < settings.back().order &&
+          settings.back().bounds == sheet.bounds,
+          "The flame must stay in the rail behind both the dimmer and the partly covering settings sheet");
+    Check(mica::PaintHomeFlame(modal, profile, .5f) && modal.back().order == 5,
+          "The compact flame must also stay below the dimmer");
+    auto hovered = makeScene(1, 0);
+    for (size_t i = 12; i < 17; ++i) hovered[i].order = 3;
+    std::vector<mica::SceneQuad> animated(hovered.begin(), hovered.end());
+    Check(mica::AddHomeFlame(animated, profile, .5f) &&
+          std::memcmp(animated.data(), hovered.data(), sizeof(hovered)) == 0,
+          "Animating Home must leave the complete tooltip, including its edge clips, untouched");
+    Check(mica::PaintHomeFlame(hovered, profile, .5f) && hovered[4].order == 3 &&
+          hovered[5].order == 3 && hovered[6].order == 3 && hovered[7].order == 3 && hovered[8].order == 3,
+          "The compact fallback must keep all five popup clips in their original order");
     auto hiddenRail = makeScene(1, 0);
     hiddenRail[1].clip.x = 2;
     Check(unchanged(hiddenRail), "An unrelated divider must never replace a server icon");
@@ -537,6 +559,11 @@ void TestHomeFlame()
         Check(!mica::PaintHomeImage(copy, profile, pixels) && copy.size() == scene.size(),
               "Hidden, covered or unrecognized Home should never leave a floating image");
     }
+    obscured.back().color.alpha = .6f;
+    std::vector<mica::SceneQuad> dimmedImage(obscured.begin(), obscured.end());
+    Check(mica::PaintHomeImage(dimmedImage, profile, pixels) &&
+          dimmedImage.back().order == 5 && dimmedImage[obscured.size() - 1].order < 5,
+          "Custom Home images belong under the settings dimmer too");
     std::vector<mica::SceneQuad> empty;
     Check(!mica::PaintHomeImage(empty, profile, pixels), "No Home when the rail is missing");
     auto const initial = makeScene(1, 0);

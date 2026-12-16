@@ -223,6 +223,7 @@ void TintShadows(std::span<SceneQuad> scene, SceneColor tint, float rail, float 
 
 struct HomeSlot {
     SceneRect button, visible;
+    std::optional<uint32_t> overlay;
 };
 
 // The rail mask stays put as Home, pending DMs and the divider scroll.
@@ -257,18 +258,44 @@ std::optional<HomeSlot> HomeTile(std::span<SceneQuad const> scene)
             if (top > rail.y + unit || top + 40 * unit <= rail.y) return {};
             SceneRect const button{16 * unit, top, 40 * unit, 40 * unit};
             auto const visibleTop = std::max(top, rail.y);
-            HomeSlot const slot{button, {button.x, visibleTop, button.width, top + button.height - visibleTop}};
-            // Both the flame and imported pictures must yield to sheets over Home.
+            HomeSlot slot{button, {button.x, visibleTop, button.width, top + button.height - visibleTop}};
             auto const& tile = slot.visible;
+            auto const below = scene.front().order;
             for (auto const& q : scene) {
-                if (q.order > scene.front().order && q.bounds.x <= tile.x && q.bounds.y <= tile.y &&
-                    q.bounds.x + q.bounds.width >= tile.x + tile.width &&
-                    q.bounds.y + q.bounds.height >= tile.y + tile.height && q.color.alpha > 0) return {};
+                if (q.order <= below || q.tag != 0 || q.color.alpha <= 0) continue;
+                auto const& b = q.bounds;
+                auto const& c = q.clip;
+                auto const left = std::max(b.x, c.x), right = std::min(b.x + b.width, c.x + c.width);
+                auto const clippedTop = std::max(b.y, c.y), bottom = std::min(b.y + b.height, c.y + c.height);
+                if (right <= tile.x || left >= tile.x + tile.width ||
+                    bottom <= tile.y || clippedTop >= tile.y + tile.height) continue;
+                bool const covers = left <= tile.x && clippedTop <= tile.y &&
+                                    right >= tile.x + tile.width && bottom >= tile.y + tile.height;
+                // Modals can start halfway across the Home icon. Draw in
+                // the layer below the sheet and let it clip or dim the icon.
+                bool const sheet = b.width >= rail.width * 2 && b.height >= 96 * unit;
+                if (!covers && !sheet) continue;
+                if (covers && q.color.alpha >= 1 && q.corners == std::array<float, 4>{}) return {};
+                slot.overlay = slot.overlay ? std::min(*slot.overlay, q.order) : q.order;
             }
             return slot;
         }
     }
     return {};
+}
+
+size_t HomeInsertion(std::span<SceneQuad const> scene, HomeSlot const& slot)
+{
+    if (!slot.overlay) return scene.size();
+    return static_cast<size_t>(std::ranges::find_if(scene, [&](SceneQuad const& q) {
+        return q.order >= *slot.overlay;
+    }) - scene.begin());
+}
+
+uint32_t HomeOrder(std::span<SceneQuad const> scene, HomeSlot const& slot)
+{
+    if (slot.overlay) return *slot.overlay - 1;
+    return std::max(scene.front().order + 3, scene.back().order);
 }
 
 // A solid rounded fill is often split into its rectangular center and four
@@ -444,8 +471,12 @@ bool TintScene(std::span<SceneQuad> quads, Profile const& profile, float scale, 
             quad.color.alpha = 0; // The outer profile already supplies the selected background.
             continue;
         }
+        if (floating && SameBounds(quad.bounds, size)) {
+            popup = true;
+            continue; // Keep modal dimming and its transitions at the native opacity.
+        }
         if (!Root(quad, size)) {
-            if (SameBounds(quad.bounds, size)) continue; // Keep full-window overlays at their native opacity.
+            if (SameBounds(quad.bounds, size)) continue;
             auto const& bounds = quad.bounds;
             // Menus and server tooltips are drawn over the normal panels.
             // A tall menu can have the same dimensions as the channel list.
@@ -587,7 +618,10 @@ std::optional<SceneRect> PaintHomeFlame(std::span<SceneQuad> quads, Profile cons
     std::array<size_t, FlameParts / 4> fills{};
     size_t count{};
     for (size_t i = 1; i < quads.size(); ++i) {
-        if (count < fills.size() && i + RoundedPanelQuads <= quads.size() &&
+        // A popup may be painted in a different batch from its edges.
+        // Leave those clips alone even in the compact fallback.
+        if (quads[i].order == quads.front().order &&
+            count < fills.size() && i + RoundedPanelQuads <= quads.size() &&
             CompleteFill(quads.subspan(i, RoundedPanelQuads))) {
             fills[count++] = i;
             i += RoundedPanelQuads - 1;
@@ -607,9 +641,22 @@ std::optional<SceneRect> PaintHomeFlame(std::span<SceneQuad> quads, Profile cons
             quads[target++] = quads[i];
         }
     }
-    auto const order = std::max(quads.front().order + 3, quads[target - 1].order);
-    DrawFlame(quads.subspan(target), *slot, order, profile, phase);
+    auto const kept = quads.first(target);
+    auto const insertion = HomeInsertion(kept, *slot);
+    DrawFlame(quads.subspan(target), *slot, HomeOrder(kept, *slot), profile, phase);
+    std::rotate(quads.begin() + insertion, quads.begin() + target, quads.end());
     return tile;
+}
+
+std::optional<SceneRect> AddHomeFlame(std::vector<SceneQuad>& quads, Profile const& profile, float phase)
+{
+    if (profile.homeIcon.mode != HomeIconMode::Flame) return {};
+    auto const slot = HomeTile(quads);
+    if (!slot) return {};
+    std::array<SceneQuad, FlameParts> flame{};
+    DrawFlame(flame, *slot, HomeOrder(quads, *slot), profile, phase);
+    quads.insert(quads.begin() + HomeInsertion(quads, *slot), flame.begin(), flame.end());
+    return slot->visible;
 }
 
 std::optional<SceneRect> PaintHomeImage(std::vector<SceneQuad>& quads, Profile const& profile,
@@ -618,7 +665,9 @@ std::optional<SceneRect> PaintHomeImage(std::vector<SceneQuad>& quads, Profile c
     if (profile.homeIcon.mode != HomeIconMode::Image || pixels.size() != HomeImageSide * HomeImageSide) return {};
     auto const slot = HomeTile(quads);
     if (!slot) return {};
-    auto const order = std::max(quads.front().order + 3, quads.back().order);
+    auto const order = HomeOrder(quads, *slot);
+    auto const position = HomeInsertion(quads, *slot);
+    auto const previousSize = quads.size();
     auto const& tile = slot->button;
     float const scale = tile.width / 40;
     auto const background = profile.palette[Servers].rgb;
@@ -660,6 +709,7 @@ std::optional<SceneRect> PaintHomeImage(std::vector<SceneQuad>& quads, Profile c
             run.color = ToSceneColor({composite(pixel), 100});
         }
     }
+    std::rotate(quads.begin() + position, quads.begin() + previousSize, quads.end());
     return slot->visible;
 }
 

@@ -478,21 +478,25 @@ bool TintScene(std::span<SceneQuad> quads, Profile const& profile, float scale, 
         if (!Root(quad, size)) {
             if (SameBounds(quad.bounds, size)) continue;
             auto const& bounds = quad.bounds;
-            // Menus and server tooltips are drawn over the normal panels.
-            // A tall menu can have the same dimensions as the channel list.
-            // Preserve its native fade, including the first frame of a hover.
-            // A tooltip can slide several pixels sideways while it fades.
-            bool const tooltip = bounds.width >= 32 * scale && std::abs(bounds.x - (rail - 4 * scale)) <= 8 * scale &&
-                                 bounds.height >= 24 * scale && bounds.height <= 96 * scale;
+            // A context menu can overlap the rail or be as tall as the sidebar.
             bool const menu = bounds.width >= 120 * scale && bounds.width <= 480 * scale &&
                               bounds.height >= 38 * scale && quad.color.lightness >= .16f &&
                               quad.color.lightness < .18f;
-            if (floating && (menu || tooltip)) {
+            if (floating && menu) {
                 collect(i, Controls);
                 popup = true;
                 auto const opacity = quad.color.alpha;
                 quad.color = colors[Controls];
                 quad.color.alpha = opacity;
+                continue;
+            }
+            // Phoenix composites the tooltip fade before exposing the solid
+            // fill here. Tinting or blurring it at that point causes a flash.
+            // Use the actual rail width so this also follows Discord zoom.
+            float const unit = rail / 72.f;
+            if (floating && std::abs(bounds.x - (rail - 4 * unit)) <= 8 * unit &&
+                bounds.width >= 32 * unit && bounds.height >= 24 * unit && bounds.height <= 96 * unit) {
+                popup = true;
                 continue;
             }
             auto const area = Classify(quad.bounds, size, rail, navigation, title, scale);

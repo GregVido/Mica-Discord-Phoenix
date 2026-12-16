@@ -137,8 +137,7 @@ void TestMenusAndServerHover()
     Check(mica::TintScene(normal, profile, 1, false, &popup) && !popup,
           "A normal sidebar must not count as a floating menu");
     for (auto panel : {quad({36, 88, 224, 577}, 2), quad({485, 407, 230, 228}, 3),
-                       quad({64, 139, 106, 36}, 2, .155f), quad({68, 139, 106, 36}, 2, .155f),
-                       quad({72, 139, 106, 36}, 2, .155f)}) {
+                       quad({68, 139, 200, 88}, 2)}) {
         for (float alpha : {1.f, .1f, .03f, .01f}) {
             std::array scene{root, sidebar, panel};
             auto& color = scene.back().color;
@@ -146,7 +145,7 @@ void TestMenusAndServerHover()
             popup = false;
             Check(mica::TintScene(scene, profile, 1, false, &popup) && popup &&
                   color.hue == 1.f / 3 && color.saturation == 1 && color.lightness == .5f && color.alpha == alpha,
-                  "Server and composer menus and tooltips must keep their native fade with the chosen control color");
+                  "Context menus, even next to the rail, must keep their native fade with the chosen control color");
         }
     }
     std::array hover{root, sidebar, quad({16, 128, 40, 40}, 2)};
@@ -163,6 +162,55 @@ void TestMenusAndServerHover()
     Check(mica::TintScene(menu, profile, 1, false, &popup) && popup &&
           menu[2].bounds.width == 72 && menu[2].bounds.y == 32,
           "A tall floating menu must not change the size of the rail or title bar");
+}
+
+void TestRailTooltipTransition()
+{
+    mica::Profile profile;
+    profile.palette[mica::Controls] = {0x00FF00, 40};
+    profile.surfaceBlur[mica::Controls] = 40;
+    // Phoenix composites the fade independently. The first regular scene
+    // already has an opaque tooltip, which can then change paint order.
+    for (float unit : {1.f, 1.25f, 1.5f, 2.f}) {
+        auto const rect = [unit](float x, float y, float w, float h) -> mica::SceneRect {
+            return {x * unit, y * unit, w * unit, h * unit};
+        };
+        mica::SceneQuad root{};
+        root.bounds = root.clip = rect(0, 0, 1103, 634);
+        root.order = 1;
+        root.color = {.667f, .065f, .09f, 1};
+        auto sidebar = root;
+        sidebar.bounds = sidebar.clip = rect(72, 32, 220, 602);
+        for (auto b : {rect(68, 34, 138, 36), rect(68, 353, 200, 88), rect(64, 139, 48, 36), rect(72, 139, 106, 36)}) {
+            for (auto order : {4u, 3u, 2u}) {
+                for (float alpha : {1.f, .1f, .01f}) {
+                    std::array scene{root, sidebar, root, root, root, root, root};
+                    float const r = 8 * unit;
+                    for (size_t i = 2; i < scene.size(); ++i) {
+                        scene[i].order = order;
+                        scene[i].bounds = b;
+                        scene[i].color = {.667f, .065f, .151f, alpha};
+                        if (i != 2) scene[i].corners.fill(r);
+                    }
+                    scene[2].clip = {b.x + r, b.y + r, b.width - 2*r, b.height - 2*r};
+                    scene[3].clip = {b.x, b.y, b.width, r};
+                    scene[4].clip = {b.x, b.y + b.height - r, b.width, r};
+                    scene[5].clip = {b.x, b.y + r, r, b.height - 2*r};
+                    scene[6].clip = {b.x + b.width - r, b.y + r, r, b.height - 2*r};
+                    auto const native = scene;
+                    bool popup{};
+                    std::vector<mica::BlurRegion> regions;
+                    // Discord zoom may differ from Windows display scaling.
+                    float const dpi = unit == 1.25f ? 1.f : unit;
+                    Check(mica::TintScene(scene, profile, dpi, false, &popup, &regions) && popup &&
+                          std::memcmp(&scene[2], &native[2], 5 * sizeof(mica::SceneQuad)) == 0,
+                          "A rail tooltip must keep Discord's fade color on all five clips after handoff");
+                    Check(std::ranges::none_of(regions, [](auto const& region) { return region.area == mica::Controls; }),
+                          "A rail tooltip must never acquire a controls blur layer after its fade");
+                }
+            }
+        }
+    }
 }
 
 void TestDiscordAccent()
@@ -907,6 +955,7 @@ int main()
         TestRelocatedSignatures();
         TestPalette();
         TestMenusAndServerHover();
+        TestRailTooltipTransition();
         TestDiscordAccent();
         TestShadows();
         TestChatAndProfile();

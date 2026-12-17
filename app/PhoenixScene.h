@@ -69,9 +69,17 @@ static_assert(sizeof(SceneQuad) == 0xA0 && offsetof(SceneQuad, color) == 0x30);
 static_assert(offsetof(SceneQuad, stops) == 0x44 && offsetof(SceneQuad, borderColor) == 0x70);
 static_assert(offsetof(SceneQuad, corners) == 0x80);
 
+struct SceneOverlays {
+    bool visible{}, settingsShadow{}, transient{};
+    std::vector<SceneRect> tooltipBodies;
+    // A settings sheet can stay open while editing. Menus and tooltips
+    // above it still need protection against cached tile invalidation.
+    bool BlocksPreview() const { return transient || (visible && !settingsShadow); }
+};
+
 bool TintScene(std::span<SceneQuad> quads, Profile const& profile, float scale, bool opaque,
-               bool* popupVisible = nullptr, std::vector<BlurRegion>* regions = nullptr,
-               std::vector<SceneRect>* tooltipBodies = nullptr, bool tintTooltips = true);
+               SceneOverlays* overlays = nullptr, std::vector<BlurRegion>* regions = nullptr,
+               bool tintTooltips = true);
 bool TintTooltipLayer(std::span<SceneQuad> quads, Profile const& profile);
 bool TintTooltipArrows(std::span<SceneSymbol> symbols, std::span<SceneRect const> bodies, Profile const& profile);
 std::optional<SceneRect> PaintNativeHome(std::vector<SceneQuad>& scene, std::span<SceneBitmap> artwork,

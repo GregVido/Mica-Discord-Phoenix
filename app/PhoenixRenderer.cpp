@@ -181,7 +181,7 @@ bool SetFrameStyle(HWND window, FrameStyle const& frame)
 class WindowEffects {
 public:
     struct Result { HWND window; Backdrop backdrop; bool success; bool appearanceAccepted; };
-    void SetPopupVisible(bool visible) { popupVisible = visible; }
+    void SetPreviewBlocked(bool blocked) { previewBlocked = blocked; }
     bool TakeDeferredPreview() { return previewDeferred.exchange(false); }
 
     void Submit(HWND window, std::optional<Backdrop> backdrop, PaintRequest repaint, std::optional<FrameStyle> frame = {})
@@ -240,7 +240,7 @@ private:
                 }
             }
             auto const frameRejected = job.frame && !SetFrameStyle(job.window, *job.frame);
-            if (!RequestRepaint(job.window, job.repaint, popupVisible) && job.repaint == PaintRequest::Preview)
+            if (!RequestRepaint(job.window, job.repaint, previewBlocked) && job.repaint == PaintRequest::Preview)
                 previewDeferred = true;
             if (finished || frameRejected) {
                 lock.lock();
@@ -254,7 +254,7 @@ private:
     std::condition_variable_any ready;
     std::optional<Work> pending;
     std::optional<Result> result;
-    std::atomic_bool popupVisible{};
+    std::atomic_bool previewBlocked{};
     std::atomic_bool previewDeferred{};
     HWND frameError{};
     std::jthread thread{[this](std::stop_token stop) { Run(stop); }};
@@ -653,8 +653,9 @@ private:
         homeTile.reset();
         blurRegions.clear();
         glass = {};
-        popupVisible = refreshPending = false;
-        effects.SetPopupVisible(false);
+        overlays = {};
+        refreshPending = false;
+        effects.SetPreviewBlocked(false);
         renderer = 0;
         requested.reset();
         requestedFrame.reset();
@@ -774,12 +775,12 @@ private:
         if (!Read(process.get(), sceneList, list) || !list.address || !list.length ||
             list.length > MaxSceneQuads || !ReadPaints(process.get(), list, modified)) return;
         auto const scale = std::max(GetDpiForWindow(window), 96u) / 96.0f;
-        if (!TintScene(modified, profile, scale, !translucent || !lowerHidden, &popupVisible, &blurRegions,
-                       &tooltipBodies, layout.layerOffset != 0)) return;
+        if (!TintScene(modified, profile, scale, !translucent || !lowerHidden, &overlays, &blurRegions,
+                       layout.layerOffset != 0)) return;
         restoreThread = id;
-        popupVisible = PaintBubbles(context.R8) || popupVisible;
-        PaintArrows(sceneList, tooltipBodies, rootArrows);
-        effects.SetPopupVisible(popupVisible);
+        if (PaintBubbles(context.R8)) overlays.visible = overlays.transient = true;
+        PaintArrows(sceneList, overlays.tooltipBodies, rootArrows);
+        effects.SetPreviewBlocked(overlays.BlocksPreview());
         glass.Paint(modified, blurRegions, profile, background);
         homeTile = PaintHome(sceneList);
         if (!imageSurface.Prepare(process.get(), sceneList, list, modified)) {
@@ -845,7 +846,7 @@ private:
         }
         // Let Discord own the frame during interactions. Native paints still
         // draw the flame, but the timer must not dismiss a popup or tooltip.
-        if (!animateHome || !IsWindowVisible(window) || IsIconic(window) || popupVisible ||
+        if (!animateHome || !IsWindowVisible(window) || IsIconic(window) || overlays.visible ||
             !CanRefreshTiles(window)) return;
         POINT center{static_cast<LONG>(homeTile->x + homeTile->width * .5f),
                      static_cast<LONG>(homeTile->y + homeTile->height * .5f)};
@@ -904,7 +905,7 @@ private:
         if (background.TakeError()) status(L"Windows could not display the background or its blur effect.");
         if (!IsWindow(window)) return;
         refreshPending = effects.TakeDeferredPreview() || loaded || refreshPending;
-        if (refreshPending && !popupVisible && !IsIconic(window) && CanRefreshTiles(window)) {
+        if (refreshPending && !overlays.BlocksPreview() && !IsIconic(window) && CanRefreshTiles(window)) {
             effects.Submit(window, std::nullopt, PaintRequest::Preview);
             refreshPending = false;
         } else {
@@ -972,7 +973,7 @@ private:
     ArrowSurface rootArrows;
     std::array<BubbleSurface, 8> bubbles;
     std::array<ArrowSurface, 8> arrows;
-    std::vector<SceneRect> tooltipBodies;
+    SceneOverlays overlays;
     std::vector<SceneSymbol> symbols;
     std::vector<SceneBitmap> artwork;
     HomeImageSurface imageSurface;
@@ -990,7 +991,7 @@ private:
     std::optional<SceneRect> homeTile;
     Clock::time_point nextHome{}, nextMotionCheck{};
     bool animateHome{true};
-    bool popupVisible{}, refreshPending{};
+    bool refreshPending{};
     bool backgroundAccepted{true};
     bool initialBreak{true}, translucent{}, lowerHidden{}, hdrProtected{}, colored{}, framed{}, reported{}, backdropFailed{};
     unsigned startupPaints{};

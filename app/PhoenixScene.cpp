@@ -208,8 +208,35 @@ void AddRegion(std::vector<BlurRegion>* regions, Area area, SceneRect window, Sc
     regions->push_back({area, rect, radius});
 }
 
-void TintShadows(std::span<SceneQuad> scene, SceneColor tint, float rail, float navigation, float title, float scale,
-                 std::vector<BlurRegion>* regions)
+std::optional<SceneRect> SettingsSearchShadow(std::span<SceneQuad const> scene, SceneQuad const& fade)
+{
+    // The settings list fades down from the bottom of its search field.
+    // Measure against the field itself so Discord zoom can differ from DPI.
+    auto const& b = fade.bounds;
+    auto const& from = fade.stops[0].color;
+    auto const& to = fade.stops[1].color;
+    if (fade.order <= scene.front().order || fade.angle != 180 || b.height < 16 || b.height > 200 ||
+        !(from.alpha >= 0 && from.alpha <= 1) || to.alpha != 0 ||
+        from.hue != to.hue || from.saturation != to.saturation || from.lightness != to.lightness ||
+        fade.stops[0].position != 0 || fade.stops[1].position != 1) return {};
+    auto const unit = b.height / 40.f;
+    auto const near = [unit](float a, float b) { return std::abs(a - b) <= std::max(1.25f, unit * 1.5f); };
+    if (!near(b.width, 224 * unit) || !near(b.x, fade.clip.x + 12 * unit) ||
+        fade.clip.height < 4 * b.height || !Contains(fade.clip, b)) return {};
+    for (auto const& q : scene) {
+        auto const& field = q.bounds;
+        if (q.order + 1 != fade.order || q.tag != 0 || !near(field.height, b.height) ||
+            !near(field.x, b.x + 4 * unit) || !near(field.x + field.width, b.x + b.width) ||
+            !near(field.y + field.height, b.y) || !Contains(fade.clip, field)) continue;
+        // The native 40px strip overhangs one edge and covers the first row.
+        // Anchor it to the straight part of the rounded input instead.
+        return SceneRect{field.x + 8 * unit, field.y + field.height, field.width - 16 * unit, 10 * unit};
+    }
+    return {};
+}
+
+uint32_t TintShadows(std::span<SceneQuad> scene, SceneColor tint, float rail, float navigation, float title, float scale,
+                     std::vector<BlurRegion>* regions)
 {
     // Phoenix fades scrolling content into the original opaque background.
     // Find the panels before tinting their fills. Their clips can appear on
@@ -217,6 +244,7 @@ void TintShadows(std::span<SceneQuad> scene, SceneColor tint, float rail, float 
     auto const near = [scale](float a, float b) { return std::abs(a - b) <= 1.5f * scale; };
     auto const& window = scene.front().bounds;
     float const inset = 8 * scale;
+    uint32_t settingsOrder{};
     for (auto& quad : scene) {
         if (quad.tag != SceneQuad::LinearGradient || quad.widths != std::array<float, 4>{}) continue;
         auto& b = quad.bounds;
@@ -224,6 +252,20 @@ void TintShadows(std::span<SceneQuad> scene, SceneColor tint, float rail, float 
         auto const& source = quad.stops[0].color;
         if (!(source.lightness >= 0 && source.lightness < .23f &&
               source.saturation >= 0 && source.saturation <= .28f)) continue;
+        if (auto const search = SettingsSearchShadow(scene, quad)) {
+            settingsOrder = quad.order;
+            auto color = tint;
+            color.alpha *= source.alpha; // Preserve the scroll animation in both directions.
+            b = *search;
+            auto const radius = b.height * .5f;
+            quad.corners = {0, 0, radius, radius};
+            quad.stops[0] = {color, 0};
+            color.alpha = 0;
+            quad.stops[1] = {color, 1};
+            if (quad.stops[0].color.alpha > 0) AddRegion(regions, Shadows, window, b, clip, radius);
+            else quad.clip.height = 0;
+            continue;
+        }
         if (quad.angle == 180 && near(b.height, 16 * scale)) {
             bool const onRail = near(b.x, 0) && near(b.width, rail);
             if (!onRail && (!near(b.x, navigation) || b.width < 160 * scale)) continue;
@@ -254,6 +296,7 @@ void TintShadows(std::span<SceneQuad> scene, SceneColor tint, float rail, float 
         AddRegion(regions, Shadows, window, b, clip, quad.corners[0]);
         if (!tint.alpha) quad.clip.height = 0; // Skip even the gradient shader's alpha dithering.
     }
+    return settingsOrder;
 }
 
 struct HomeSlot {
@@ -387,10 +430,12 @@ bool TintTooltipArrows(std::span<SceneSymbol> symbols, std::span<SceneRect const
 }
 
 bool TintScene(std::span<SceneQuad> quads, Profile const& profile, float scale, bool opaque,
-               bool* popupVisible, std::vector<BlurRegion>* regions,
-               std::vector<SceneRect>* tooltipBodies, bool tintTooltips)
+               SceneOverlays* overlays, std::vector<BlurRegion>* regions, bool tintTooltips)
 {
-    if (tooltipBodies) tooltipBodies->clear();
+    if (overlays) {
+        overlays->visible = overlays->settingsShadow = overlays->transient = false;
+        overlays->tooltipBodies.clear();
+    }
     if (regions) regions->clear();
     if (opaque) regions = nullptr;
     if (quads.empty()) return false;
@@ -421,7 +466,7 @@ bool TintScene(std::span<SceneQuad> quads, Profile const& profile, float scale, 
     }
 
     AddRegion(regions, WindowBase, size, size, size);
-    TintShadows(quads, colors[Shadows], rail, navigation, title, scale, regions);
+    auto const settingsOrder = TintShadows(quads, colors[Shadows], rail, navigation, title, scale, regions);
     auto const split = quads.size() >= 3 && Root(quads[1], size) && Root(quads[2], size) &&
                        Dark(quads[1]) && Dark(quads[2]) && quads[1].order == quads[0].order && quads[2].order == quads[0].order;
     auto const popout = FindProfilePanel(quads, 300, scale, quads[0].order + 1);
@@ -469,10 +514,11 @@ bool TintScene(std::span<SceneQuad> quads, Profile const& profile, float scale, 
         if (floating && Dark(quad, 0) && TooltipFill(quad)) {
             tooltip = &quad;
             popup = true;
+            if (overlays) overlays->transient = true;
             if (tintTooltips) {
                 TintBubble(quad.color, colors[Controls]);
-                if (tooltipBodies && (tooltipBodies->empty() || tooltipBodies->back() != quad.bounds))
-                    tooltipBodies->push_back(quad.bounds);
+                if (overlays && (overlays->tooltipBodies.empty() || overlays->tooltipBodies.back() != quad.bounds))
+                    overlays->tooltipBodies.push_back(quad.bounds);
             }
             continue;
         }
@@ -481,6 +527,7 @@ bool TintScene(std::span<SceneQuad> quads, Profile const& profile, float scale, 
         if (!Dark(quad, floating ? 0.f : .02f)) continue;
         if (floating && SameBounds(quad.bounds, size)) {
             popup = true;
+            if (overlays && quad.order >= settingsOrder) overlays->transient = true;
             continue; // Keep modal dimming and its transitions at the native opacity.
         }
         if (!Root(quad, size)) {
@@ -493,6 +540,7 @@ bool TintScene(std::span<SceneQuad> quads, Profile const& profile, float scale, 
             if (floating && menu) {
                 collect(i, Controls);
                 popup = true;
+                if (overlays && quad.order >= settingsOrder) overlays->transient = true;
                 auto const opacity = quad.color.alpha;
                 quad.color = colors[Controls];
                 quad.color.alpha = opacity;
@@ -524,7 +572,10 @@ bool TintScene(std::span<SceneQuad> quads, Profile const& profile, float scale, 
             quad.color = roots++ == 0 ? base : duplicate;
         }
     }
-    if (popupVisible) *popupVisible = popup;
+    if (overlays) {
+        overlays->visible = popup;
+        overlays->settingsShadow = settingsOrder != 0;
+    }
     return true;
 }
 

@@ -1,6 +1,7 @@
 #include "../app/PhoenixLayout.h"
 #include "BuildCacheTests.h"
 #include "LayoutTests.h"
+#include "SettingsShadowTests.h"
 #include "../app/PhoenixScene.h"
 #include "../app/Frost.h"
 #include "../app/HomeIcon.h"
@@ -134,9 +135,10 @@ void TestMenusAndServerHover()
     auto const sidebar = quad({72, 32, 220, 640}, 1);
     mica::Profile profile;
     profile.palette[mica::Controls] = {0x00FF00, 40};
-    bool popup = true;
+    mica::SceneOverlays popup{};
+    popup.visible = true;
     std::array normal{root, sidebar};
-    Check(mica::TintScene(normal, profile, 1, false, &popup) && !popup,
+    Check(mica::TintScene(normal, profile, 1, false, &popup) && !popup.visible,
           "A normal sidebar must not count as a floating menu");
     for (auto panel : {quad({36, 88, 224, 577}, 2), quad({485, 407, 230, 228}, 3),
                        quad({68, 139, 200, 88}, 2)}) {
@@ -144,15 +146,15 @@ void TestMenusAndServerHover()
             std::array scene{root, sidebar, panel};
             auto& color = scene.back().color;
             color.alpha = alpha;
-            popup = false;
-            Check(mica::TintScene(scene, profile, 1, false, &popup) && popup &&
+            popup.visible = false;
+            Check(mica::TintScene(scene, profile, 1, false, &popup) && popup.visible &&
                   color.hue == 1.f / 3 && color.saturation == 1 && color.lightness == .5f && color.alpha == alpha,
                   "Context menus, even next to the rail, must keep their native fade with the chosen control color");
         }
     }
     std::array hover{root, sidebar, quad({16, 128, 40, 40}, 2)};
     hover.back().color.alpha = .1f;
-    Check(mica::TintScene(hover, profile, 1, false, &popup) && !popup &&
+    Check(mica::TintScene(hover, profile, 1, false, &popup) && !popup.visible &&
           std::abs(hover.back().color.alpha - .04f) < .00001f,
           "A server hover must scale the control opacity without opening a popup");
     std::array sliding{root, sidebar, quad({79, 139, 106, 36}, 2, .155f)};
@@ -161,7 +163,7 @@ void TestMenusAndServerHover()
           std::abs(sliding.back().color.alpha - .012f) < .00001f,
           "A floating control crossing the tooltip boundary must never jump to full opacity");
     std::array menu{root, root, root, quad({56, 42, 224, 577}, 2)};
-    Check(mica::TintScene(menu, profile, 1, false, &popup) && popup &&
+    Check(mica::TintScene(menu, profile, 1, false, &popup) && popup.visible &&
           menu[2].bounds.width == 72 && menu[2].bounds.y == 32,
           "A tall floating menu must not change the size of the rail or title bar");
 }
@@ -203,18 +205,18 @@ void TestTooltipTransition()
                     scene[6].clip = {b.x + b.width - r, b.y + r, r, b.height - 2*r};
                     auto fade = scene;
                     auto fallback = scene;
-                    std::vector<mica::SceneRect> bodies;
-                    Check(mica::TintScene(fallback, profile, unit, false, nullptr, nullptr, &bodies, false) &&
+                    mica::SceneOverlays popup{};
+                    auto& bodies = popup.tooltipBodies;
+                    Check(mica::TintScene(fallback, profile, unit, false, &popup, nullptr, false) &&
                           bodies.empty() && std::memcmp(&scene[2], &fallback[2], 5 * sizeof(mica::SceneQuad)) == 0,
                           "Keep native paint in both phases if the animation layout cannot be verified");
                     auto native = scene;
                     for (size_t i = 2; i < native.size(); ++i)
                         native[i].color = {1.f / 3, 1, .34f, alpha};
-                    bool popup{};
                     std::vector<mica::BlurRegion> regions;
                     // Discord zoom may differ from Windows display scaling.
                     float const dpi = unit == 1.25f ? 1.f : unit;
-                    Check(mica::TintScene(scene, profile, dpi, false, &popup, &regions, &bodies) && popup &&
+                    Check(mica::TintScene(scene, profile, dpi, false, &popup, &regions) && popup.visible &&
                           bodies.size() == 1 && bodies.front() == scene[2].bounds &&
                           std::memcmp(&scene[2], &native[2], 5 * sizeof(mica::SceneQuad)) == 0,
                           "A tooltip must tint all five clips, preserve its opacity and keep light text readable");
@@ -324,8 +326,8 @@ void TestBackTooltipOverHome()
     for (auto order : {2u, 3u, 4u}) {
         back.order = key.order = order;
         std::vector scene{root, divider, glyph, back, key, control};
-        bool popup{};
-        Check(mica::TintScene(scene, profile, 1, false, &popup) && popup &&
+        mica::SceneOverlays popup{};
+        Check(mica::TintScene(scene, profile, 1, false, &popup) && popup.visible &&
               scene[3].color.hue == 1.f / 3 && scene[3].color.lightness == .34f && scene[3].color.alpha == 1 &&
               std::memcmp(&scene[4], &key, sizeof(key)) == 0 &&
               scene[5].color.hue == 1.f / 3 && scene[5].color.alpha == .5f,
@@ -1085,11 +1087,12 @@ int main()
         TestBackTooltipOverHome();
         TestDiscordAccent();
         TestShadows();
+        TestSettingsShadow();
         TestChatAndProfile();
         TestHomeFlame();
         TestThemes();
     }
     catch (winrt::hresult_error const& error) { std::cerr << winrt::to_string(error.message()) << '\n'; return 1; }
     catch (std::exception const& error) { std::cerr << error.what() << '\n'; return 1; }
-    std::cout << "Build detection, tooltip transitions, native rendering, surface blur, profile glass, menus, server hover, Home images, animation, theme library and startup profile tests passed.\n";
+    std::cout << "Build detection, tooltip transitions, native rendering, surface blur, profile glass, settings shadows, menus, server hover, Home images, animation, theme library and startup profile tests passed.\n";
 }

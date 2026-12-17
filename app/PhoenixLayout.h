@@ -18,10 +18,13 @@ struct PhoenixLayout {
     uint32_t rendererWindowOffset{};
     uint32_t sceneQuadsOffset{};
     uint32_t frameHostOffset{};
+    uint32_t layerOffset{};
+    uint32_t layerStride{};
     bool HasPalette() const { return draw && prepare && restore && rendererWindowOffset && sceneQuadsOffset; }
 };
 
 size_t FindUniquePattern(std::span<const uint8_t> bytes, std::string_view pattern);
+PhoenixLayout InspectPhoenixLayout(std::span<const uint8_t> image);
 PhoenixLayout FindPhoenixLayout(std::filesystem::path const& path);
 
 }

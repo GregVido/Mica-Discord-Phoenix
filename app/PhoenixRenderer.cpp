@@ -296,13 +296,10 @@ void RunWindowOnly(DWORD pid, HANDLE process, Profile profile, LiveProfile& live
     HWND previous{};
     Backdrop current;
     std::optional<FrameStyle> currentFrame;
-    HomeIconOverlay icon(AppData() / L"icons", Executable().parent_path() / L"logo-animated.gif");
     while (WaitForSingleObject(process, 150) == WAIT_TIMEOUT) {
         if (auto changed = live.Read()) profile = *changed;
         WindowSearch search{pid};
         EnumWindows(FindWindowForPid, reinterpret_cast<LPARAM>(&search));
-        icon.Update(search.window && IsPhoenixWindow(search.window) ? search.window : nullptr,
-                    profile.homeIcon, profile.palette[Servers].rgb);
         if (!search.window) continue;
         auto const material = profile.hdr == HdrPolicy::Solid || (profile.hdr == HdrPolicy::Automatic && IsHdr(search.window))
                             ? Material::Solid : profile.material;
@@ -333,42 +330,42 @@ enum class Point { Window, LowerRoot, Draw, Prepare, Restore };
 
 struct Breakpoint { Point point{}; uintptr_t address{}; };
 
-struct QuadList {
+struct PaintList {
     uintptr_t address;
     size_t length;
-    bool operator==(QuadList const&) const = default;
+    bool operator==(PaintList const&) const = default;
 };
 
 constexpr size_t MaxSceneQuads = 4096;
 
-// A photo needs more paint primitives than the compact flame. Keep a single
-// bounded frame buffer per client. Phoenix only reads its view during frame
-// preparation, and the original list and its storage are left intact.
-struct HomeImageSurface {
-    static constexpr size_t Capacity = MaxSceneQuads + HomeImageSide * HomeImageSide + 1;
-    static constexpr DWORD Bytes = Capacity * sizeof(SceneQuad);
+// All paints are local copies. Only the read-only view is selected for
+// preparation. Neither the original storage nor textures are changed.
+template <class Paint, size_t Limit>
+struct PaintSurface {
+    static constexpr size_t Capacity = Limit;
+    static constexpr DWORD Bytes = Capacity * sizeof(Paint);
 
     winrt::handle mapping;
-    SceneQuad* pixels{};
+    Paint* pixels{};
     void* view{};
     HANDLE client{};
     uintptr_t activeList{};
-    QuadList original{}, frame{};
+    PaintList original{}, frame{};
 
-    ~HomeImageSurface()
+    ~PaintSurface()
     {
         if (pixels) UnmapViewOfFile(pixels);
         if (view && !activeList) UnmapViewOfFile2(client, view, 0);
     }
 
-    bool Prepare(HANDLE process, uintptr_t list, QuadList source, std::span<SceneQuad const> painted)
+    bool Prepare(HANDLE process, uintptr_t list, PaintList source, std::span<Paint const> painted)
     {
-        if (activeList || painted.size() <= source.length || painted.size() > Capacity) return false;
+        if (activeList || painted.size() < source.length || painted.size() > Capacity) return false;
         if (!mapping) {
             client = process;
             mapping.attach(CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, Bytes, nullptr));
             if (!mapping) return false;
-            pixels = static_cast<SceneQuad*>(MapViewOfFile(mapping.get(), FILE_MAP_WRITE, 0, 0, Bytes));
+            pixels = static_cast<Paint*>(MapViewOfFile(mapping.get(), FILE_MAP_WRITE, 0, 0, Bytes));
             if (pixels) view = MapViewOfFile2(mapping.get(), client, 0, nullptr, Bytes, 0, PAGE_READONLY);
         }
         if (!view) return false;
@@ -382,12 +379,40 @@ struct HomeImageSurface {
 
     void Restore() noexcept
     {
-        QuadList current{};
+        PaintList current{};
         if (!activeList || !Read(client, activeList, current)) return;
         if (current == frame && !Write(client, activeList, original)) return;
         if (current == frame || current.address != frame.address) activeList = 0;
     }
 };
+
+constexpr size_t MaxGlassQuads = 2200;
+using HomeImageSurface = PaintSurface<SceneQuad, MaxSceneQuads + MaxGlassQuads + HomeImageSide * HomeImageSide>;
+using ArtworkSurface = PaintSurface<SceneBitmap, 1024>;
+using BubbleSurface = PaintSurface<SceneQuad, 256>;
+using ArrowSurface = PaintSurface<SceneSymbol, 1024>;
+
+struct SceneVector {
+    size_t capacity;
+    PaintList items;
+
+    bool Valid(size_t limit) const
+    {
+        return items.length && items.length <= capacity && capacity <= limit &&
+               items.address >= 0x10000 && items.address % alignof(uint32_t) == 0;
+    }
+};
+static_assert(sizeof(SceneVector) == 24);
+
+template<class T>
+bool ReadPaints(HANDLE process, PaintList list, std::vector<T>& paints)
+{
+    paints.resize(list.length);
+    auto const bytes = paints.size() * sizeof(T);
+    SIZE_T read{};
+    return ReadProcessMemory(process, reinterpret_cast<void const*>(list.address),
+                             paints.data(), bytes, &read) && read == bytes;
+}
 
 // A card must never sample itself. Retain the last reduced window image
 // from before it opened, then discard it when the card or permission ends.
@@ -422,8 +447,8 @@ struct CardGlass {
             cells.clear();
             return;
         }
-        if (!card->source || card->source >= scene.size() || scene.size() >= HomeImageSurface::Capacity) return;
-        auto const available = std::min<size_t>(2200, HomeImageSurface::Capacity - scene.size());
+        if (!card->source || card->source >= scene.size()) return;
+        auto const available = MaxGlassQuads;
         auto const tint = profile.palette[Chat].rgb;
         auto const layer = scene[card->source].order;
         if (strength != amount || *card != previous || cells.size() > available || fallback != tint || order != layer) {
@@ -677,6 +702,61 @@ private:
         if (translucent) context.R8 = 2;
     }
 
+    void PaintArrows(uintptr_t sceneList, std::span<SceneRect const> bodies, ArrowSurface& surface)
+    {
+        if (bodies.empty()) return;
+        auto const list = sceneList + 3 * sizeof(SceneVector);
+        SceneVector icons{};
+        if (!Read(process.get(), list - sizeof(size_t), icons) || !icons.Valid(ArrowSurface::Capacity) ||
+            !ReadPaints(process.get(), icons.items, symbols) || !TintTooltipArrows(symbols, bodies, profile)) return;
+        surface.Prepare(process.get(), list, icons.items, symbols);
+    }
+
+    // Each fading popup has its own scene until Phoenix promotes it to the
+    // main list. An outgoing and incoming tooltip can be present together.
+    bool PaintBubbles(uintptr_t scene)
+    {
+        if (!layout.layerOffset || !layout.layerStride) return false;
+        SceneVector layers{};
+        if (!Read(process.get(), scene + layout.layerOffset - sizeof(size_t), layers) ||
+            !layers.Valid(64) || layers.items.length > bubbles.size()) return false;
+        bool found{};
+        for (size_t i = 0; i < layers.items.length; ++i) {
+            auto const list = layers.items.address + i * layout.layerStride + layout.sceneQuadsOffset;
+            SceneVector layer{};
+            if (!Read(process.get(), list - sizeof(size_t), layer) || !layer.Valid(BubbleSurface::Capacity) ||
+                layer.items.length < 5 || !ReadPaints(process.get(), layer.items, bubblePaints) ||
+                !TintTooltipLayer(bubblePaints, profile)) continue;
+            found = true;
+            if (bubbles[i].Prepare(process.get(), list, layer.items, bubblePaints))
+                PaintArrows(list, {&bubblePaints.front().bounds, 1}, arrows[i]);
+        }
+        return found;
+    }
+
+    std::optional<SceneRect> PaintHome(uintptr_t sceneList)
+    {
+        auto const pixels = homeImage.Pixels();
+        if (pixels.empty() || !layout.layerOffset) return {};
+        // GPUI orders the paint vectors as quads, paths, underlines,
+        // monochrome, subpixel and finally polychrome artwork.
+        auto const list = sceneList + 5 * sizeof(SceneVector);
+        SceneVector art{};
+        if (!Read(process.get(), list - sizeof(size_t), art) || !art.Valid(ArtworkSurface::Capacity) ||
+            !ReadPaints(process.get(), art.items, artwork)) return {};
+        auto const position = std::ranges::find_if(modified, [&](SceneQuad const& q) {
+            return q.order > modified.front().order;
+        }) - modified.begin();
+        auto const before = modified.size();
+        auto const tile = PaintNativeHome(modified, artwork, profile, pixels);
+        if (!tile) return {};
+        if (modified.size() <= HomeImageSurface::Capacity &&
+            homeArtwork.Prepare(process.get(), list, art.items, artwork)) return tile;
+        auto const first = modified.begin() + position;
+        modified.erase(first, first + (modified.size() - before));
+        return {};
+    }
+
     void Prepare(CONTEXT const& context, DWORD id)
     {
         ++prepareCalls;
@@ -686,41 +766,26 @@ private:
             if (!Read(process.get(), context.Rdx + layout.rendererWindowOffset, target) || !TrackWindow(target)) return;
             renderer = context.Rdx;
         }
-        if (imageSurface.activeList) return; // A second frame must never reuse an in-flight image.
-        if (restoreAddress) Restore();
-        QuadList list{};
+        if (imageSurface.activeList || homeArtwork.activeList || rootArrows.activeList ||
+            std::ranges::any_of(arrows, [](auto const& a) { return a.activeList; }) ||
+            std::ranges::any_of(bubbles, [](auto const& b) { return b.activeList; })) return;
+        PaintList list{};
         auto const sceneList = context.R8 + layout.sceneQuadsOffset;
-        if (!Read(process.get(), sceneList, list) ||
-            !list.address || !list.length || list.length > MaxSceneQuads) return;
-        original.resize(list.length);
-        auto const bytes = original.size() * sizeof(SceneQuad);
-        SIZE_T read{};
-        if (!ReadProcessMemory(process.get(), reinterpret_cast<void*>(list.address), original.data(), bytes, &read) || read != bytes) return;
-        modified = original;
-        restored.resize(list.length);
+        if (!Read(process.get(), sceneList, list) || !list.address || !list.length ||
+            list.length > MaxSceneQuads || !ReadPaints(process.get(), list, modified)) return;
         auto const scale = std::max(GetDpiForWindow(window), 96u) / 96.0f;
-        if (!TintScene(modified, profile, scale, !translucent || !lowerHidden, &popupVisible, &blurRegions)) return;
-        effects.SetPopupVisible(popupVisible);
-        auto const now = Clock::now();
-        auto const elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - started);
-        auto const phase = animateHome ? static_cast<float>(elapsed.count() % 1920) / 1920.f : 0.f;
+        if (!TintScene(modified, profile, scale, !translucent || !lowerHidden, &popupVisible, &blurRegions,
+                       &tooltipBodies, layout.layerOffset != 0)) return;
         restoreThread = id;
+        popupVisible = PaintBubbles(context.R8) || popupVisible;
+        PaintArrows(sceneList, tooltipBodies, rootArrows);
+        effects.SetPopupVisible(popupVisible);
         glass.Paint(modified, blurRegions, profile, background);
-        homeTile = profile.homeIcon.mode == HomeIconMode::Flame ? AddHomeFlame(modified, profile, phase)
-                                                               : PaintHomeImage(modified, profile, homeImage.Pixels());
-        bool const augmented = modified.size() > list.length;
-        if (!augmented || !imageSurface.Prepare(process.get(), sceneList, list, modified)) {
-            if (augmented) {
-                modified = original;
-                TintScene(modified, profile, scale, !translucent || !lowerHidden);
-            }
-            homeTile = PaintHomeFlame(modified, profile, phase);
-            restoreAddress = list.address;
-            SIZE_T written{};
-            if (!WriteProcessMemory(process.get(), reinterpret_cast<void*>(list.address), modified.data(), bytes, &written) || written != bytes) {
-                Restore();
-                return;
-            }
+        homeTile = PaintHome(sceneList);
+        if (!imageSurface.Prepare(process.get(), sceneList, list, modified)) {
+            Restore();
+            homeTile.reset();
+            return;
         }
         colored = true;
         renderedRevision = profileRevision;
@@ -729,32 +794,10 @@ private:
     void Restore() noexcept
     {
         imageSurface.Restore();
-        if (!restoreAddress) return;
-        SIZE_T size{};
-        auto const bytes = original.size() * sizeof(SceneQuad);
-        auto* const remote = reinterpret_cast<void*>(restoreAddress);
-        if (ReadProcessMemory(process.get(), remote, restored.data(), bytes, &size) && size == bytes) {
-            bool dirty = false;
-            auto restoreField = [&dirty](auto& live, auto const& after, auto const& before) {
-                if (std::memcmp(&before, &after, sizeof(live)) != 0 && std::memcmp(&live, &after, sizeof(live)) == 0) {
-                    live = before;
-                    dirty = true;
-                }
-            };
-            for (size_t i = 0; i < original.size(); ++i) {
-                if (homeTile || original[i].tag == SceneQuad::LinearGradient) {
-                    // Compacted fills and shadow gradients need their geometry
-                    // and paint restored together, only if still unchanged.
-                    restoreField(restored[i], modified[i], original[i]);
-                    continue;
-                }
-                restoreField(restored[i].bounds, modified[i].bounds, original[i].bounds);
-                restoreField(restored[i].clip, modified[i].clip, original[i].clip);
-                restoreField(restored[i].color, modified[i].color, original[i].color);
-            }
-            if (dirty) WriteProcessMemory(process.get(), remote, restored.data(), bytes, &size);
-        }
-        restoreAddress = 0;
+        homeArtwork.Restore();
+        rootArrows.Restore();
+        for (auto& arrow : arrows) arrow.Restore();
+        for (auto& bubble : bubbles) bubble.Restore();
     }
 
     void RecoverHandoff(Clock::time_point now)
@@ -807,7 +850,7 @@ private:
         POINT center{static_cast<LONG>(homeTile->x + homeTile->width * .5f),
                      static_cast<LONG>(homeTile->y + homeTile->height * .5f)};
         if (!ClientToScreen(window, &center) || GetAncestor(WindowFromPoint(center), GA_ROOT) != window) return;
-        if (custom && !homeImage.Update(profile.homeIcon, now, true)) return;
+        if (!homeImage.Update(profile.homeIcon, now, true)) return;
         effects.Submit(window, std::nullopt, PaintRequest::Animation);
     }
 
@@ -924,14 +967,21 @@ private:
     WindowEffects effects;
     BackgroundLayer background;
     CardGlass glass;
-    HomeImageFrames homeImage{AppData() / L"icons"};
+    HomeImageFrames homeImage{AppData() / L"icons", Executable().parent_path() / L"logo-animated.gif"};
+    ArtworkSurface homeArtwork;
+    ArrowSurface rootArrows;
+    std::array<BubbleSurface, 8> bubbles;
+    std::array<ArrowSurface, 8> arrows;
+    std::vector<SceneRect> tooltipBodies;
+    std::vector<SceneSymbol> symbols;
+    std::vector<SceneBitmap> artwork;
     HomeImageSurface imageSurface;
-    uintptr_t base{}, lowerRoot{}, renderer{}, restoreAddress{};
+    uintptr_t base{}, lowerRoot{}, renderer{};
     DWORD restoreThread{};
     HWND window{};
     std::array<Breakpoint, 4> slots{};
     std::unordered_map<DWORD, winrt::handle> threads;
-    std::vector<SceneQuad> original, modified, restored;
+    std::vector<SceneQuad> modified, bubblePaints;
     std::vector<BlurRegion> blurRegions;
     uint64_t profileRevision{1}, renderedRevision{}, announcedRevision{};
     Backdrop applied;

@@ -18,8 +18,8 @@ constexpr auto WindowPattern =
     "E8 ?? ?? ?? ?? 48 83 BD 10 03 00 00 FF 0F 84 ?? ?? ?? ?? "
     "0F 10 85 60 03 00 00 0F 29 85 E0 00 00 00 0F 10 85 50 03 00 00 0F 29 85 D0 00 00 00";
 constexpr auto DrawPattern =
-    "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 68 04 00 00 48 8D AC 24 80 00 00 00 "
-    "66 0F 7F BD D0 03 00 00 66 0F 7F B5 C0 03 00 00 48 C7 85 B8 03 00 00 FE FF FF FF "
+    "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC ?? ?? 00 00 48 8D AC 24 80 00 00 00 "
+    "66 0F 7F BD ?? ?? 00 00 66 0F 7F B5 ?? ?? 00 00 48 C7 85 ?? ?? 00 00 FE FF FF FF "
     "48 83 B9 48 15 00 00 00 0F 84 ?? ?? ?? ?? 44 89 C3 48 89 D7 48 89 CE";
 constexpr auto PreparePattern =
     "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 78 03 00 00 48 8D AC 24 80 00 00 00 "
@@ -36,9 +36,9 @@ constexpr uint8_t SkipPrefix[]{0x44, 0x8B, 0x8D, 0x30, 0x04, 0x00, 0x00, 0x44, 0
 // Stable 2.0.101652 wraps frame preparation like Development, but retains
 // the Stable window, scene and renderer layouts. Match the pair together.
 constexpr auto StableWrappedDrawPattern =
-    "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 78 04 00 00 48 8D AC 24 80 00 00 00 "
-    "66 0F 7F BD E0 03 00 00 66 0F 7F B5 D0 03 00 00 48 C7 85 C8 03 00 00 FE FF FF FF "
-    "48 83 B9 48 15 00 00 00 0F 84 ?? ?? ?? ?? 45 89 C5 48 89 CE 48 89 95 C0 03 00 00 "
+    "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC ?? ?? 00 00 48 8D AC 24 80 00 00 00 "
+    "66 0F 7F BD ?? ?? 00 00 66 0F 7F B5 ?? ?? 00 00 48 C7 85 ?? ?? 00 00 FE FF FF FF "
+    "48 83 B9 48 15 00 00 00 0F 84 ?? ?? ?? ?? 45 89 C5 48 89 CE 48 89 95 ?? ?? 00 00 "
     "48 8B 91 68 04 00 00 48 8B 81 70 04 00 00";
 constexpr auto StableWrappedPreparePattern =
     "55 56 57 53 48 83 EC 68 48 8D 6C 24 60 48 C7 45 00 FE FF FF FF "
@@ -48,8 +48,8 @@ constexpr auto StableWrappedPreparePattern =
 // The newer gpui_renderer_d3d11 build wraps frame preparation in a separate function.
 // Its renderer and scene moved their fields, but the quad format is unchanged.
 constexpr auto D3D11DrawPattern =
-    "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC B8 04 00 00 48 8D AC 24 80 00 00 00 "
-    "66 0F 7F BD 20 04 00 00 66 0F 7F B5 10 04 00 00 48 C7 85 08 04 00 00 FE FF FF FF "
+    "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC ?? ?? 00 00 48 8D AC 24 80 00 00 00 "
+    "66 0F 7F BD ?? ?? 00 00 66 0F 7F B5 ?? ?? 00 00 48 C7 85 ?? ?? 00 00 FE FF FF FF "
     "48 83 B9 50 15 00 00 00 0F 84 ?? ?? ?? ?? 44 89 C3 48 89 D7 48 89 CE "
     "48 8B 91 30 04 00 00 48 8B 81 38 04 00 00";
 constexpr auto D3D11PreparePattern =
@@ -76,24 +76,53 @@ bool Read(std::span<const uint8_t> bytes, size_t position, T& result)
     return true;
 }
 
-bool SameFunction(std::span<const uint8_t> bytes, IMAGE_SECTION_HEADER const& section,
-                  IMAGE_DATA_DIRECTORY const& directory, uint32_t first, uint32_t second)
+// Local variables can grow between builds. The saved registers and exception
+// slot still have fixed distances from the incoming stack pointer. Check all
+// the variable operands together, including the wrapped renderer's scene slot.
+bool DrawFrame(std::span<const uint8_t> code, bool wrapped)
 {
-    if (directory.VirtualAddress < section.VirtualAddress) return false;
+    uint32_t frame{}, saved7{}, saved6{}, exception{}, scene{};
+    return Read(code, 15, frame) && frame >= 0x300 && frame <= 0x700 && frame % 16 == 8 &&
+           Read(code, 31, saved7) && saved7 == frame - 0x98 &&
+           Read(code, 39, saved6) && saved6 == frame - 0xA8 &&
+           Read(code, 46, exception) && exception == frame - 0xB0 &&
+           (!wrapped || (Read(code, 77, scene) && scene == frame - 0xB8));
+}
+
+// Inspect only the validated draw function's own layer iteration. The two
+// operands must refer to consecutive vector fields and the expected GPUI
+// layout. Unknown formats still get the normal palette, without layer edits.
+void InspectLayers(PhoenixLayout& layout, std::span<const uint8_t> draw)
+{
+    auto const pos = FindUniquePattern(draw, "4C 8B 87 ?? ?? 00 00 4C 69 8F ?? ?? 00 00 ?? ?? 00 00");
+    uint32_t address{}, length{}, stride{};
+    if (pos == std::string_view::npos || !Read(draw, pos + 3, address) || !Read(draw, pos + 10, length) ||
+        !Read(draw, pos + 14, stride) || length != address + sizeof(uintptr_t)) return;
+    if ((layout.sceneQuadsOffset == 0x6C8 && address == 0x8A0 && stride == 0x9C8) ||
+        (layout.sceneQuadsOffset == 0x6B0 && address == 0x8B8 && stride == 0xA10)) {
+        layout.layerOffset = address;
+        layout.layerStride = stride;
+    }
+}
+
+RUNTIME_FUNCTION FunctionAt(std::span<const uint8_t> bytes, IMAGE_SECTION_HEADER const& section,
+                            IMAGE_DATA_DIRECTORY const& directory, uint32_t address)
+{
+    if (directory.VirtualAddress < section.VirtualAddress) return {};
     auto const offset = directory.VirtualAddress - section.VirtualAddress;
-    if (offset > section.SizeOfRawData || directory.Size > section.SizeOfRawData - offset) return false;
+    if (offset > section.SizeOfRawData || directory.Size > section.SizeOfRawData - offset) return {};
     auto const base = static_cast<size_t>(section.PointerToRawData) + offset;
     size_t low = 0;
     size_t high = directory.Size / sizeof(RUNTIME_FUNCTION);
     while (low < high) {
         auto const mid = low + (high - low) / 2;
         RUNTIME_FUNCTION entry{};
-        if (!Read(bytes, base + mid * sizeof(entry), entry)) return false;
-        if (first < entry.BeginAddress) high = mid;
-        else if (first >= entry.EndAddress) low = mid + 1;
-        else return second >= entry.BeginAddress && second < entry.EndAddress;
+        if (!Read(bytes, base + mid * sizeof(entry), entry)) return {};
+        if (address < entry.BeginAddress) high = mid;
+        else if (address >= entry.EndAddress) low = mid + 1;
+        else return entry;
     }
-    return false;
+    return {};
 }
 
 }
@@ -159,8 +188,11 @@ PhoenixLayout FindPhoenixLayout(std::filesystem::path const& path)
     auto const view = MapViewOfFile(map.get(), FILE_MAP_READ, 0, 0, 0);
     if (!view) throw std::system_error(GetLastError(), std::system_category(), "Read Phoenix image");
     std::unique_ptr<void, decltype(&UnmapViewOfFile)> mapped(view, UnmapViewOfFile);
-    std::span bytes(static_cast<const uint8_t*>(view), static_cast<size_t>(size.QuadPart));
+    return InspectPhoenixLayout({static_cast<const uint8_t*>(view), static_cast<size_t>(size.QuadPart)});
+}
 
+PhoenixLayout InspectPhoenixLayout(std::span<const uint8_t> bytes)
+{
     IMAGE_DOS_HEADER dos{};
     IMAGE_NT_HEADERS64 nt{};
     if (!Read(bytes, 0, dos) || dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew < 0 ||
@@ -203,6 +235,8 @@ PhoenixLayout FindPhoenixLayout(std::filesystem::path const& path)
         PhoenixLayout layout{nt.FileHeader.TimeDateStamp, nt.OptionalHeader.SizeOfImage};
         layout.draw = rva(draw);
         if (!layout.draw) return PhoenixLayout{};
+        auto const body = code.subspan(layout.draw - textSection.VirtualAddress);
+        if (!DrawFrame(body, draw == StableWrappedDrawPattern)) return PhoenixLayout{};
         layout.prepare = rva(prepare);
         layout.restore = rva(restore);
         if (!layout.prepare || layout.restore < textSection.VirtualAddress + 5 ||
@@ -210,11 +244,15 @@ PhoenixLayout FindPhoenixLayout(std::filesystem::path const& path)
             relativeTarget(layout.restore - 4) != layout.prepare) return PhoenixLayout{};
         layout.rendererWindowOffset = hwndOffset;
         layout.sceneQuadsOffset = sceneOffset;
+        auto const function = FunctionAt(bytes, unwindSection, unwind, layout.draw);
+        if (function.BeginAddress == layout.draw && function.EndAddress - layout.draw <= body.size())
+            InspectLayers(layout, body.first(function.EndAddress - layout.draw));
         auto const window = rva(windowPattern);
         auto const destination = window ? relativeTarget(window + 15) : 0;
+        auto const caller = FunctionAt(bytes, unwindSection, unwind, window);
         if (destination && skip.size() <= code.size() - (destination - textSection.VirtualAddress) &&
             std::memcmp(code.data() + destination - textSection.VirtualAddress, skip.data(), skip.size()) == 0 &&
-            unwindSection.SizeOfRawData && SameFunction(bytes, unwindSection, unwind, window, destination)) {
+            destination >= caller.BeginAddress && destination < caller.EndAddress) {
             layout.windowEntry = window;
             layout.withoutFrameHost = destination;
             layout.frameHostOffset = frameHostOffset;

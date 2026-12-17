@@ -1,4 +1,5 @@
 #include "Launcher.h"
+#include "BuildCache.h"
 #include "PhoenixRenderer.h"
 
 #include <windows.h>
@@ -192,6 +193,21 @@ BOOL CALLBACK CloseDiscordWindow(HWND window, LPARAM parameter)
 uint64_t FileTimeTicks(FILETIME time)
 {
     return (static_cast<uint64_t>(time.dwHighDateTime) << 32) | time.dwLowDateTime;
+}
+
+std::optional<BuildStamp> InspectBuild(path const& image)
+{
+    auto const raw = CreateFileW(image.c_str(), FILE_READ_ATTRIBUTES,
+                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                 nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (raw == INVALID_HANDLE_VALUE) return std::nullopt;
+    winrt::handle file{raw};
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!GetFileInformationByHandle(file.get(), &info)) return std::nullopt;
+    return BuildStamp{info.dwVolumeSerialNumber,
+                      (uint64_t{info.nFileIndexHigh} << 32) | info.nFileIndexLow,
+                      (uint64_t{info.nFileSizeHigh} << 32) | info.nFileSizeLow,
+                      FileTimeTicks(info.ftLastWriteTime)};
 }
 
 std::optional<bool> PhoenixBootStable(path const& marker, std::wstring_view version, uint64_t created)
@@ -443,9 +459,10 @@ std::vector<DiscordClient> ScanClients()
         auto const installed = FindInstalled(channel);
         auto const launch = FindOfficial(channel);
         if (!installed || !launch) continue;
-        auto const version = installed->image.parent_path().filename().native();
-        auto const label = installed->native ? L"Phoenix " + version.substr(8) : L"Classic " + version.substr(4);
         auto const running = FindRunning(channel);
+        auto const& displayed = running.pid ? running.build : *installed;
+        auto const version = displayed.image.parent_path().filename().native();
+        auto const label = displayed.native ? L"Phoenix " + version.substr(8) : L"Classic " + version.substr(4);
         clients.push_back({channel, launch->image, label, configured.at(static_cast<size_t>(channel)),
                            RunningState(channel, running, installed->native), HasVisibleWindow(running.pid)});
     }
@@ -537,9 +554,7 @@ void WatchChannel(DiscordChannel channel, HANDLE stopped)
     unsigned retries{};
     auto retryAt = Clock::time_point{};
     auto lastClassicSeen = Clock::time_point::min();
-    path prepared;
-    std::filesystem::file_time_type modified{};
-    PhoenixLayout layout;
+    BuildCache cache;
     while (WaitForSingleObject(stopped, enabled ? 35 : 250) == WAIT_TIMEOUT) {
         auto const now = Clock::now();
         if (now >= refresh) {
@@ -556,15 +571,9 @@ void WatchChannel(DiscordChannel channel, HANDLE stopped)
             try {
                 auto const installed = FindInstalled(channel);
                 expectsPhoenix = installed && installed->native;
-                if (expectsPhoenix) {
-                    auto const time = std::filesystem::last_write_time(installed->image);
-                    if (installed->image != prepared || time != modified) {
-                        layout = FindPhoenixLayout(installed->image);
-                        modified = time;
-                        prepared = installed->image;
-                    }
-                } else { prepared.clear(); layout = {}; }
-            } catch (std::exception const&) { prepared.clear(); layout = {}; }
+                if (expectsPhoenix) cache.Get(installed->image, BuildUse::Installed, InspectBuild, FindPhoenixLayout);
+                else cache = {};
+            } catch (std::exception const&) { cache = {}; }
             SetEvent(ready.get());
         }
         if (!enabled || ClientSession(channel)) continue;
@@ -581,7 +590,7 @@ void WatchChannel(DiscordChannel channel, HANDLE stopped)
         auto detected = PhoenixLayout{};
         if (running.build.native) {
             try {
-                detected = running.build.image == prepared ? layout : FindPhoenixLayout(running.build.image);
+                detected = cache.Get(running.build.image, BuildUse::Running, InspectBuild, FindPhoenixLayout);
             } catch (std::exception const&) {}
         }
         HandoffRecovery handoff;

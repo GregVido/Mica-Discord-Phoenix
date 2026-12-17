@@ -16,22 +16,12 @@ HomeIconStyle StoreIcon(std::filesystem::path const& directory, std::span<uint8_
 
 class HomeImageFrames {
 public:
-    explicit HomeImageFrames(std::filesystem::path assets);
+    explicit HomeImageFrames(std::filesystem::path assets, std::filesystem::path flame = {});
     ~HomeImageFrames();
     bool Update(HomeIconStyle const& icon, std::chrono::steady_clock::time_point now, bool animate);
     // Row-major, premultiplied 0xAARRGGBB. Empty when no image is available.
     std::span<uint32_t const> Pixels() const;
     bool Animated() const;
-private:
-    struct State;
-    std::unique_ptr<State> state;
-};
-
-class HomeIconOverlay {
-public:
-    HomeIconOverlay(std::filesystem::path assets, std::filesystem::path flame);
-    ~HomeIconOverlay();
-    void Update(HWND owner, HomeIconStyle const& icon, uint32_t background);
 private:
     struct State;
     std::unique_ptr<State> state;

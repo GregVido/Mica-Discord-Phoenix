@@ -92,16 +92,18 @@ For a registered client, switching from Electron back to Phoenix in Discord’s 
 - **New theme** saves the current editor under a name. Choosing a theme in **Theme library** makes it the startup theme for all managed clients. Use **Save changes** to update that theme after adjusting its preview. **Rename** keeps it selected. **Delete** returns to the last custom settings.
 - **Export** writes the displayed theme to a JSON file. **Import** adds a shared theme or an older Mica profile to your library. If a name already exists, the imported theme gets a numbered suffix.
 - **Discord Home icon** lets you keep the original logo, use the built-in animated flame, or pick an image. On supported Phoenix builds, the flame, photos and GIFs are drawn directly in the server rail. They follow Home when you move the window or scroll past unread messages. Mica leaves the original button alone when it can't identify the rail safely.
-- **Animated flame** uses your palette’s accent. Mica requests up to ten additional redraws per second while Home is visible, which can increase CPU and GPU use. The flame and GIFs pause extra redraws during server hover, menu navigation and window drags. They resume automatically when idle. Covering Home, minimizing Discord or turning off Windows animations also pauses the extra redraws.
-- **Context menus** use the Controls color and keep Discord’s original opacity and fade. Tooltips throughout Discord keep their native colors and shortcut labels during the entire animation. The Home flame and custom images stay behind the Back tooltip. If you preview a theme while a menu or tooltip is open, the preview finishes updating when it closes.
-- **Custom Home icons** support PNG, JPG, BMP and animated GIF files up to 2 MB. The image is included in theme exports. Still images need no animation timer. Only the **Window effects only** compatibility mode uses a separate window for the icon.
+- **Animated flame** uses the app’s flame animation in your theme color. The flame and custom GIFs pause extra redraws during server hover, menu navigation and window drags. They resume automatically when idle. Covering Home, minimizing Discord or turning off Windows animations also pauses the extra redraws.
+- **Context menus and tooltips** use the Controls color and keep Discord’s original opacity and fade. Mica darkens bright tooltip colors to keep white labels readable. Keyboard shortcuts retain their original styling. If you preview a theme while a menu or tooltip is open, the preview finishes updating when it closes.
+- **Custom Home icons** support PNG, JPG, BMP and animated GIF files up to 2 MB. Transparent edges show the rail underneath. The image is included in theme exports. Still images need no animation timer.
 - **Themes → Background image** accepts JPG, PNG, BMP and animated GIF files up to 16 MB. Adjust opacity, blur and zoom live in Discord. The image fills the window at 100% zoom. Zoom in to move the crop horizontally or vertically. At 50% the crop is centered on that axis. GIFs loop and pause when Discord is minimized. Solid mode and opaque HDR protection hide the image.
 - Mica keeps a local copy of each selected background. Theme exports include the original file and its metadata, so remove private images before sharing a theme.
 - **Apply to Discord** saves an edited look as your custom settings without overwriting a named theme. Choose **Current editor** to return to those settings. Unsaved slider and color previews stay temporary.
 
 ## Discord compatibility
 
-Mica checks the rendering layout of the installed Discord build. The native palette and Acrylic have been tested on **Discord Phoenix Stable 2.0.101321 and 2.0.101652 x64** and **Development 2.0.101686 x64**. If Discord changes its renderer, Mica may need an update. Classic clients and unrecognized Phoenix builds use **Window effects only**, where Discord's panels may stay opaque.
+Mica checks the build Discord actually launches, even when the updater has already staged a different version. It rechecks replaced executables and retries incomplete downloads at launch. The native palette and Acrylic have been tested on **Discord Phoenix Stable 2.0.101321 and 2.0.101652 x64** and **Development 2.0.101686 x64**.
+
+Discord can change its renderer between releases. If Mica cannot verify the animation layout, it keeps Discord’s Home icon and tooltip animation. Classic clients and unrecognized renderers use **Window effects only**, where Discord’s panels may stay opaque. These modes never place a separate icon window over Discord.
 
 ## Updates
 
@@ -114,7 +116,7 @@ The app checks GitHub Releases when it opens. To install a newer version, open *
 | **HDR protection active** | Your palette is applied to opaque surfaces. Use an SDR display for the transparent backdrop. |
 | **Discord colors are visible but the backdrop is opaque** | Select **Restart with effects** for that client in **Installations**. |
 | **Open · Electron** | Discord started its classic client even though Phoenix is installed. Restart with effects to request Phoenix through the official launcher. Mica gives Phoenix time to finish starting before a configuration change closes it. |
-| **Window effects only** | The newest installed build has a different renderer layout. Check for a Mica update. |
+| **Window effects only** | Mica could not verify the running client’s renderer. Check for a Mica update. |
 | **Effects are inactive** | Select **Open theme files and launch logs** in **Settings** to review the last launch. |
 
 ## Build and release

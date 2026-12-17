@@ -58,6 +58,7 @@
     <ClCompile Include="PhoenixScene.cpp" />
     <ClCompile Include="Updates.cpp" />
     <ClInclude Include="Launcher.h" />
+    <ClInclude Include="BuildCache.h" />
     <ClInclude Include="Localization.h" />
     <ClInclude Include="HomeIcon.h" />
     <ClInclude Include="BackgroundAsset.h" />

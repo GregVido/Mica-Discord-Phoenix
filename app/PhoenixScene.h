@@ -15,6 +15,28 @@ struct SceneRect {
     bool operator==(SceneRect const&) const = default;
 };
 
+// GPUI polychrome artwork. Texture contents never enter the theme engine.
+struct SceneBitmap {
+    uint32_t order, padding;
+    uint32_t texture, kind, tile, inset;
+    int32_t x, y, width, height;
+    uint32_t grayscale;
+    float opacity;
+    SceneRect bounds, clip;
+    std::array<float, 4> corners;
+};
+static_assert(sizeof(SceneBitmap) == 96 && offsetof(SceneBitmap, bounds) == 48);
+
+struct SceneSymbol {
+    uint32_t order, animation;
+    uint32_t texture, kind, tile, inset;
+    int32_t x, y, width, height;
+    SceneRect bounds, clip;
+    SceneColor color;
+    std::array<float, 6> transform;
+};
+static_assert(sizeof(SceneSymbol) == 112 && offsetof(SceneSymbol, color) == 72);
+
 struct BlurRegion {
     Area area;
     SceneRect bounds;
@@ -48,12 +70,14 @@ static_assert(offsetof(SceneQuad, stops) == 0x44 && offsetof(SceneQuad, borderCo
 static_assert(offsetof(SceneQuad, corners) == 0x80);
 
 bool TintScene(std::span<SceneQuad> quads, Profile const& profile, float scale, bool opaque,
-               bool* popupVisible = nullptr, std::vector<BlurRegion>* regions = nullptr);
+               bool* popupVisible = nullptr, std::vector<BlurRegion>* regions = nullptr,
+               std::vector<SceneRect>* tooltipBodies = nullptr, bool tintTooltips = true);
+bool TintTooltipLayer(std::span<SceneQuad> quads, Profile const& profile);
+bool TintTooltipArrows(std::span<SceneSymbol> symbols, std::span<SceneRect const> bodies, Profile const& profile);
+std::optional<SceneRect> PaintNativeHome(std::vector<SceneQuad>& scene, std::span<SceneBitmap> artwork,
+                                        Profile const& profile,
+                                        std::span<uint32_t const> pixels);
 struct FrostGrid;
 std::vector<SceneQuad> ProfileGlass(FrostGrid const& grid, BlurRegion const& card, uint32_t order);
-std::optional<SceneRect> PaintHomeFlame(std::span<SceneQuad> quads, Profile const& profile, float phase);
-std::optional<SceneRect> AddHomeFlame(std::vector<SceneQuad>& quads, Profile const& profile, float phase);
-std::optional<SceneRect> PaintHomeImage(std::vector<SceneQuad>& quads, Profile const& profile,
-                                        std::span<uint32_t const> pixels);
 
 }

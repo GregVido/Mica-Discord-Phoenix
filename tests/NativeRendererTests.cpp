@@ -1,4 +1,6 @@
 #include "../app/PhoenixLayout.h"
+#include "BuildCacheTests.h"
+#include "LayoutTests.h"
 #include "../app/PhoenixScene.h"
 #include "../app/Frost.h"
 #include "../app/HomeIcon.h"
@@ -199,20 +201,95 @@ void TestTooltipTransition()
                     scene[4].clip = {b.x, b.y + b.height - r, b.width, r};
                     scene[5].clip = {b.x, b.y + r, r, b.height - 2*r};
                     scene[6].clip = {b.x + b.width - r, b.y + r, r, b.height - 2*r};
-                    auto const native = scene;
+                    auto fade = scene;
+                    auto fallback = scene;
+                    std::vector<mica::SceneRect> bodies;
+                    Check(mica::TintScene(fallback, profile, unit, false, nullptr, nullptr, &bodies, false) &&
+                          bodies.empty() && std::memcmp(&scene[2], &fallback[2], 5 * sizeof(mica::SceneQuad)) == 0,
+                          "Keep native paint in both phases if the animation layout cannot be verified");
+                    auto native = scene;
+                    for (size_t i = 2; i < native.size(); ++i)
+                        native[i].color = {1.f / 3, 1, .34f, alpha};
                     bool popup{};
                     std::vector<mica::BlurRegion> regions;
                     // Discord zoom may differ from Windows display scaling.
                     float const dpi = unit == 1.25f ? 1.f : unit;
-                    Check(mica::TintScene(scene, profile, dpi, false, &popup, &regions) && popup &&
+                    Check(mica::TintScene(scene, profile, dpi, false, &popup, &regions, &bodies) && popup &&
+                          bodies.size() == 1 && bodies.front() == scene[2].bounds &&
                           std::memcmp(&scene[2], &native[2], 5 * sizeof(mica::SceneQuad)) == 0,
-                          "Tooltips anywhere in the window must keep the original paint on all five clips");
+                          "A tooltip must tint all five clips, preserve its opacity and keep light text readable");
+                    auto body = std::span{fade}.subspan(2);
+                    Check(mica::TintTooltipLayer(body, profile) &&
+                          std::memcmp(body.data(), &scene[2], body.size_bytes()) == 0,
+                          "The animated and settled tooltip must use exactly the same paint, even during exit");
                     Check(regions.size() == 2 && regions[0].area == mica::WindowBase && regions[1].area == mica::Channels,
                           "The tooltip must never add blur to the title, composer, sidebar or controls");
                 }
             }
         }
     }
+    // The animation scene has no window background. Reject a partial match
+    // before tinting any clip, even when only the last clip differs.
+    mica::SceneQuad part{};
+    part.order = 1;
+    part.bounds = {175, 551, 159, 34};
+    part.color = {.667f, .065f, .151f, 1};
+    part.corners.fill(8);
+    auto key = part;
+    key.bounds = key.clip = {200, 558, 32, 19};
+    key.color.lightness = .1f;
+    auto border = part;
+    border.color.alpha = 0;
+    border.widths.fill(1);
+    std::array layer{part, part, part, part, part, border, key};
+    layer[0].corners.fill(0);
+    layer[0].clip = {183, 559, 143, 18};
+    layer[1].clip = {175, 551, 159, 8};
+    layer[2].clip = {175, 577, 159, 8};
+    layer[3].clip = {175, 559, 8, 18};
+    layer[4].clip = {326, 559, 8, 18};
+    auto bad = layer;
+    bad[4].bounds.x += 1;
+    auto const before = bad;
+    Check(!mica::TintTooltipLayer(std::span{bad}.first(4), profile) && !mica::TintTooltipLayer(bad, profile) &&
+          std::memcmp(bad.data(), before.data(), sizeof(bad)) == 0,
+          "Incomplete and inconsistent popup bodies must remain unchanged");
+    profile.palette[mica::Controls] = {0x660000, 0};
+    Check(mica::TintTooltipLayer(layer, profile) && layer[0].color.hue == 0 &&
+          layer[0].color.saturation == 1 && layer[0].color.lightness == .2f && layer[0].color.alpha == 1 &&
+          std::memcmp(&layer[5], &border, sizeof(border)) == 0 && std::memcmp(&layer[6], &key, sizeof(key)) == 0,
+          "Keep dark theme colors intact and preserve native shortcut keys, borders and opacity");
+    mica::SceneSymbol arrow{};
+    arrow.width = arrow.height = 32;
+    arrow.bounds = {246, 580, 16, 16};
+    arrow.color = part.color;
+    arrow.color.alpha = .5f;
+    std::array symbols{arrow, arrow, arrow, arrow};
+    symbols[1].bounds = {164, 560, 16, 16};
+    symbols[2].bounds = {194, 558, 16, 16};
+    symbols[3].color.lightness = .9f;
+    auto const originalSymbols = symbols;
+    Check(mica::TintTooltipArrows(symbols, {&part.bounds, 1}, profile) &&
+          symbols[0].color.lightness == .2f && symbols[1].color.lightness == .2f &&
+          symbols[0].color.alpha == .5f &&
+          std::memcmp(&symbols[2], &originalSymbols[2], 2 * sizeof(arrow)) == 0,
+          "Only the tooltip's own pointers outside its perimeter should be tinted");
+}
+
+auto HomeArtwork(float scale = 1, float scroll = 0)
+{
+    mica::SceneBitmap base{};
+    base.kind = 1;
+    base.order = 1;
+    base.width = base.height = 40;
+    base.opacity = 1;
+    base.bounds = {16 * scale, (32 - scroll) * scale, 40 * scale, 40 * scale};
+    base.clip = {0, 32 * scale, 72 * scale, 612};
+    auto server = base;
+    server.bounds.y += 48 * scale;
+    auto glyph = base;
+    glyph.order = 2;
+    return std::array{base, server, glyph};
 }
 
 void TestBackTooltipOverHome()
@@ -244,26 +321,26 @@ void TestBackTooltipOverHome()
     profile.palette[mica::Controls] = {0x00FF00, 50};
     std::array<uint32_t, mica::HomeImageSide * mica::HomeImageSide> image{};
     image.fill(0xff445566);
-    for (auto order : {4u, 3u}) {
+    for (auto order : {2u, 3u, 4u}) {
         back.order = key.order = order;
         std::vector scene{root, divider, glyph, back, key, control};
         bool popup{};
         Check(mica::TintScene(scene, profile, 1, false, &popup) && popup &&
-              std::memcmp(&scene[3], &back, sizeof(back)) == 0 &&
+              scene[3].color.hue == 1.f / 3 && scene[3].color.lightness == .34f && scene[3].color.alpha == 1 &&
               std::memcmp(&scene[4], &key, sizeof(key)) == 0 &&
               scene[5].color.hue == 1.f / 3 && scene[5].color.alpha == .5f,
-              "Preserve Back and its shortcut without exempting an unrelated flat control of the same color");
+              "Tint Back, preserve its shortcut and still style an unrelated flat control of the same color");
         for (auto mode : {mica::HomeIconMode::Flame, mica::HomeIconMode::Image}) {
             profile.homeIcon.mode = mode;
             auto rendered = scene;
-            auto const tile = mode == mica::HomeIconMode::Flame ? mica::AddHomeFlame(rendered, profile, .5f)
-                                                               : mica::PaintHomeImage(rendered, profile, image);
-            Check(tile && rendered.size() > scene.size() && rendered[3].bounds == *tile &&
-                  std::memcmp(&rendered[rendered.size() - 3], &scene[3], 3 * sizeof(back)) == 0,
-                  "Home must precede the partially overlapping Back tooltip even in the same layer");
-            for (size_t i = 3; i < rendered.size() - 3; ++i)
-                Check(rendered[i].order == glyph.order + 1 && rendered[i].order <= back.order,
-                      "Home must not move to a higher layer as the tooltip settles");
+            auto artwork = HomeArtwork();
+            auto const tile = mica::PaintNativeHome(rendered, artwork, profile, image);
+            Check(tile && rendered.size() > scene.size() &&
+                  std::memcmp(&rendered[rendered.size() - 4], &scene[2], 4 * sizeof(back)) == 0,
+                  "Home must precede the glyph and Back tooltip even on the first frame");
+            for (size_t i = 2; i < rendered.size() - 4; ++i)
+                Check(rendered[i].order == root.order && rendered[i].order < back.order,
+                      "Home must stay in the rail layer as the tooltip settles");
         }
     }
 }
@@ -535,174 +612,153 @@ void TestChatAndProfile()
 
 void TestHomeFlame()
 {
-    mica::Profile profile;
-    profile.homeIcon = {mica::HomeIconMode::Flame, 0x00FF00};
-    using Scene = std::array<mica::SceneQuad, 18>;
+    using Scene = std::vector<mica::SceneQuad>;
     auto const makeScene = [](float scale, float scroll) {
-        Scene scene{};
+        Scene scene(4);
+        for (auto& q : scene) q.order = 1;
         scene[0].bounds = scene[0].clip = {0, 0, 1100, 700};
-        scene[1].clip = {0, 32 * scale, 72 * scale, 600};
+        scene[1].clip = {0, 32 * scale, 72 * scale, 612};
         scene[1].bounds = {20 * scale, (80 - scroll) * scale, 32 * scale, scale};
-        for (size_t i = 2; i < 17; i += 5) {
-            float const x = 120.f + 10.f * i;
-            for (size_t j = 0; j < 5; ++j) {
-                scene[i + j].bounds = {x, 100, 40, 30};
-                scene[i + j].color = {0, 0, .1f, 1};
-                if (j) scene[i + j].corners.fill(3);
-            }
-            scene[i].clip = {x + 3, 103, 34, 24};
-            scene[i + 1].clip = {x, 100, 40, 3};
-            scene[i + 2].clip = {x, 127, 40, 3};
-            scene[i + 3].clip = {x, 103, 3, 24};
-            scene[i + 4].clip = {x + 37, 103, 3, 24};
-        }
+        scene[2].bounds = scene[2].clip = {120, 100, 40, 30};
+        scene[2].widths.fill(1);
         scene.back().tag = 5;
         scene.back().order = 6;
         return scene;
     };
-    for (float scale : {1.f, 1.25f, 1.5f, 2.f}) {
-        auto scene = makeScene(scale, 0);
-        auto next = scene;
-        auto const tile = mica::PaintHomeFlame(scene, profile, 0);
-        Check(tile && tile->x == 16 * scale && tile->y == 32 * scale && tile->width == 40 * scale &&
-              tile->height == 40 * scale, "Home must follow the actual rail scale");
-        Check(scene[2].clip.width == 40 && scene[2].corners[0] == 3 && scene.back().tag == 5 &&
-              scene[5].order == 2 && scene[6].color.hue == 1.f / 3.f, "Retain the panels, foreground and flame hue");
-        Check(mica::PaintHomeFlame(next, profile, .25f) && next[7].bounds.x != scene[7].bounds.x &&
-              next[5].bounds.x == scene[5].bounds.x, "Animate the tip without moving the button");
-
-        auto scrolled = makeScene(scale, 29);
-        auto const visible = mica::PaintHomeFlame(scrolled, profile, .5f);
-        Check(visible && visible->y == 32 * scale && visible->height == 11 * scale &&
-              scrolled[5].bounds.y == 3 * scale, "Keep the correct fragment when Home scrolls under the title bar");
-        for (size_t i = 5; i + 1 < scrolled.size(); ++i)
-            Check(scrolled[i].clip.y >= 32 * scale && scrolled[i].clip.height >= 0, "Never paint over the title bar");
-    }
-
-    auto const unchanged = [&](Scene scene) {
-        auto const original = scene;
-        return !mica::PaintHomeFlame(scene, profile, .5f) &&
-               std::memcmp(scene.data(), original.data(), sizeof(scene)) == 0;
-    };
-    auto incomplete = makeScene(1, 0);
-    incomplete[2].widths[0] = 1;
-    Check(mica::PaintHomeFlame(incomplete, profile, 0) && incomplete[2].widths[0] == 1 &&
-          incomplete[9].bounds.width == 40 && incomplete.back().tag == 5,
-          "Use a compact flame without taking a bordered panel");
-    incomplete = makeScene(1, 0);
-    incomplete[5].clip.width = 2;
-    incomplete[9].color.alpha = .5f;
-    Check(unchanged(incomplete), "Incomplete and mismatched clips cannot supply paint space");
-    auto obscured = makeScene(1, 0);
-    obscured.back() = obscured.front();
-    obscured.back().order = 5;
-    obscured.back().color.alpha = 1.f;
-    Check(unchanged(obscured) && unchanged(makeScene(1, 40)), "Skip Home under an opaque overlay or outside the scroll area");
-    auto modal = obscured;
-    modal.back().color.alpha = .6f;
-    std::vector<mica::SceneQuad> settings(modal.begin(), modal.end());
-    auto sheet = modal.back();
-    sheet.bounds = sheet.clip = {41, 40, 1018, 550};
-    settings.push_back(sheet);
-    auto const underSettings = mica::AddHomeFlame(settings, profile, .5f);
-    Check(underSettings && settings.size() == modal.size() + 13 &&
-          settings[modal.size() - 1].bounds == *underSettings &&
-          settings[modal.size() - 1].order < settings.back().order &&
-          settings.back().bounds == sheet.bounds,
-          "The flame must stay in the rail behind both the dimmer and the partly covering settings sheet");
-    Check(mica::PaintHomeFlame(modal, profile, .5f) && modal.back().order == 5,
-          "The compact flame must also stay below the dimmer");
-    auto hovered = makeScene(1, 0);
-    for (size_t i = 12; i < 17; ++i) hovered[i].order = 3;
-    std::vector<mica::SceneQuad> animated(hovered.begin(), hovered.end());
-    Check(mica::AddHomeFlame(animated, profile, .5f) && animated.size() == hovered.size() + 12 &&
-          std::memcmp(animated.data(), hovered.data(), 12 * sizeof(mica::SceneQuad)) == 0 &&
-          std::memcmp(&animated[24], &hovered[12], 6 * sizeof(mica::SceneQuad)) == 0,
-          "Animating Home must preserve every original paint on both sides of the insertion");
-    Check(mica::PaintHomeFlame(hovered, profile, .5f) &&
-          std::memcmp(&hovered[12], &animated[24], 6 * sizeof(mica::SceneQuad)) == 0,
-          "The compact fallback must keep all five popup clips above the flame");
-    auto hiddenRail = makeScene(1, 0);
-    hiddenRail[1].clip.x = 2;
-    Check(unchanged(hiddenRail), "An unrelated divider must never replace a server icon");
-    for (auto mode : {mica::HomeIconMode::Discord, mica::HomeIconMode::Image}) {
-        profile.homeIcon.mode = mode;
-        Check(unchanged(makeScene(1, 0)), "Respect Discord and imported icon modes");
-    }
-
-    profile.homeIcon.mode = mica::HomeIconMode::Image;
     constexpr auto side = mica::HomeImageSide;
     std::array<uint32_t, side * side> pixels{};
-    pixels[0] = pixels[1] = 0xff00ff00;
-    pixels.back() = 0x80800000;
-    profile.palette[mica::Servers].rgb = 0;
-    for (float scale : {1.f, 1.25f, 1.5f, 2.f}) {
-        for (float scroll : {0.f, 29.f}) {
-            auto const scene = makeScene(scale, scroll);
-            std::vector<mica::SceneQuad> copy(scene.begin(), scene.end());
-            auto tile = mica::PaintHomeImage(copy, profile, pixels);
-            auto const first = scene.size() - 1;
-            Check(tile && tile->x == 16 * scale && tile->y == 32 * scale &&
-                  tile->height == (40 - scroll) * scale, "Image and flame follow the same divider");
-            Check(std::memcmp(copy.data(), scene.data(), first * sizeof(mica::SceneQuad)) == 0 &&
-                  std::memcmp(&copy.back(), &scene.back(), sizeof(mica::SceneQuad)) == 0 &&
-                  copy[first].bounds.y == (32 - scroll) * scale && copy[first].clip.y == tile->y,
-                  "The original scene remains intact and the tile stays inside the rail");
-            Check(copy.size() == scene.size() + (scroll ? 2 : 3) && copy[copy.size() - 2].color.alpha == 1 &&
-                  std::abs(copy[copy.size() - 2].color.lightness - 64.f / 255) < .001f,
-                  "Merge identical runs, skip transparent pixels and composite partially transparent edges");
-            if (!scroll) Check(copy[first + 1].color.hue == 1.f / 3 &&
-                               copy[first + 1].bounds.width == std::round(20 * scale) - std::round(18 * scale),
-                               "Each image pixel belongs to the native button at the current DPI");
-            for (size_t j = first; j + 1 < copy.size(); ++j) {
-                Check(copy[j].clip.y >= tile->y && copy[j].order == scene.front().order + 2,
-                      "Draw above the original logo without crossing the title bar");
+    pixels[33 * side + 16] = 0x80800000;
+    mica::Profile profile;
+    for (auto mode : {mica::HomeIconMode::Flame, mica::HomeIconMode::Image}) {
+        profile.homeIcon = {mode, 0x00FF00};
+        auto const flame = mode == mica::HomeIconMode::Flame;
+        pixels[5 * side + 16] = pixels[5 * side + 17] = 0xff000000 | (flame ? mica::Ember.flame : 0x00ff00);
+        for (float scale : {1.f, 1.25f, 1.5f, 2.f}) {
+            for (float scroll : {0.f, 29.f}) {
+                auto const scene = makeScene(scale, scroll);
+                auto copy = scene;
+                auto artwork = HomeArtwork(scale, scroll);
+                auto expected = artwork;
+                expected[0].opacity = expected[2].opacity = 0;
+                auto tile = mica::PaintNativeHome(copy, artwork, profile, pixels);
+                Check(tile && tile->x == 16 * scale && tile->y == 32 * scale &&
+                      tile->width == 40 * scale && tile->height == (40 - scroll) * scale,
+                      "Home must follow the actual rail scale and vertical scroll");
+                Check(std::memcmp(artwork.data(), expected.data(), sizeof(artwork)) == 0,
+                      "Only the two original Home sprites may be hidden, never adjacent server artwork");
+                auto const first = scene.size() - 1;
+                Check(std::memcmp(copy.data(), scene.data(), first * sizeof(mica::SceneQuad)) == 0 &&
+                      std::memcmp(&copy.back(), &scene.back(), sizeof(mica::SceneQuad)) == 0,
+                      "Home must preserve every original paint on both sides of the insertion");
+                Check(copy.size() == scene.size() + (scroll ? 1 : 2),
+                      "Merge equal runs and omit transparent pixels without adding a background tile");
+                auto const& edge = copy[copy.size() - 2].color;
+                Check(std::abs(edge.alpha - 128.f / 255) < .001f && (flame || std::abs(edge.lightness - .5f) < .001f),
+                      "Preserve the alpha of a premultiplied edge without darkening its color");
+                if (!scroll) {
+                    Check(std::abs(copy[first].color.hue - 1.f / 3) < .001f,
+                          "Rotate the flame to the theme hue and keep custom image colors intact");
+                    Check(copy[first].bounds.width == std::round(36 * scale) - std::round(34 * scale),
+                          "Adjacent pixels must share rounded boundaries at fractional DPI");
+                }
+                for (size_t j = first; j + 1 < copy.size(); ++j)
+                    Check(copy[j].clip.y >= tile->y && copy[j].clip.height > 0 && copy[j].order == scene.front().order,
+                          "Draw inside the rail without crossing into the title bar or popup layer");
             }
         }
+
+        auto settings = makeScene(1, 0);
+        auto& dimmer = settings.back();
+        dimmer = settings.front();
+        dimmer.order = 5;
+        dimmer.color.alpha = .6f;
+        auto sheet = dimmer;
+        sheet.bounds = sheet.clip = {41, 40, 1018, 550};
+        settings.push_back(sheet);
+        auto artwork = HomeArtwork();
+        Check(mica::PaintNativeHome(settings, artwork, profile, pixels) && settings.size() == 7 &&
+              settings[4].order == 1 && settings[5].order == 5 && settings.back().bounds == sheet.bounds,
+              "Home must stay inside the rail behind both the dimmer and the partly covering settings sheet");
     }
-    for (auto const& scene : {obscured, hiddenRail, makeScene(1, 40)}) {
-        std::vector<mica::SceneQuad> copy(scene.begin(), scene.end());
-        Check(!mica::PaintHomeImage(copy, profile, pixels) && copy.size() == scene.size(),
-              "Hidden, covered or unrecognized Home should never leave a floating image");
-    }
-    obscured.back().color.alpha = .6f;
-    std::vector<mica::SceneQuad> dimmedImage(obscured.begin(), obscured.end());
-    Check(mica::PaintHomeImage(dimmedImage, profile, pixels) &&
-          dimmedImage.back().order == 5 && dimmedImage[obscured.size() - 1].order < 5,
-          "Custom Home images belong under the settings dimmer too");
-    std::vector<mica::SceneQuad> empty;
-    Check(!mica::PaintHomeImage(empty, profile, pixels), "No Home when the rail is missing");
+
     auto const initial = makeScene(1, 0);
-    std::vector<mica::SceneQuad> full(initial.begin(), initial.end());
-    Check(!mica::PaintHomeImage(full, profile, {}), "Missing image data should keep Discord's own icon");
+    for (float scroll : {0.f, 1.f, 26.f, 39.f}) {
+        auto cached = HomeArtwork();
+        for (auto& art : cached) {
+            art.clip.y += scroll;
+            art.clip.height -= scroll ? scroll : 1;
+        }
+        auto scene = makeScene(1, scroll);
+        auto const tile = mica::PaintNativeHome(scene, cached, profile, pixels);
+        Check(tile && tile->height == 40 - scroll && !cached[0].opacity && !cached[2].opacity,
+              "Use clip-relative coordinates during scroll and one-pixel resize transitions");
+    }
+    auto const unchanged = [&](Scene scene, auto artwork) {
+        auto const original = scene;
+        auto const before = artwork;
+        return !mica::PaintNativeHome(scene, artwork, profile, pixels) && scene.size() == original.size() &&
+               (scene.empty() || std::memcmp(scene.data(), original.data(), scene.size() * sizeof(mica::SceneQuad)) == 0) &&
+               std::memcmp(artwork.data(), before.data(), sizeof(artwork)) == 0;
+    };
+    auto obscured = initial;
+    obscured.back() = obscured.front();
+    obscured.back().order = 5;
+    obscured.back().color.alpha = 1;
+    auto hiddenRail = initial;
+    hiddenRail[1].clip.x = 2;
+    Check(unchanged({}, HomeArtwork()) && unchanged(obscured, HomeArtwork()) && unchanged(hiddenRail, HomeArtwork()) &&
+          unchanged(makeScene(1, 40), HomeArtwork(1, 40)),
+          "Hidden, covered or unrecognized Home should never leave a floating image");
+    auto bad = HomeArtwork();
+    bad[2].kind = 0;
+    Check(unchanged(initial, bad), "A missing glyph must keep Discord's own icon");
+    bad = HomeArtwork();
+    bad[2].clip.x += 8;
+    Check(unchanged(initial, bad), "Do not replace an image in a different clip");
+    bad = HomeArtwork();
+    bad[2].bounds.y += 8;
+    Check(unchanged(initial, bad), "A nearby bitmap is not the Home glyph");
+    bad = HomeArtwork();
+    bad[1] = bad[0];
+    Check(unchanged(initial, bad), "Ambiguous Home artwork must disable the replacement for this frame");
+    profile.homeIcon.mode = mica::HomeIconMode::Discord;
+    Check(unchanged(initial, HomeArtwork()), "Respect the user's choice of the original Discord icon");
+    profile.homeIcon.mode = mica::HomeIconMode::Image;
+    auto full = initial;
+    auto artwork = HomeArtwork();
+    Check(!mica::PaintNativeHome(full, artwork, profile, {}) && artwork[0].opacity == 1 && artwork[2].opacity == 1,
+          "Missing image data should keep both native sprites visible");
+    pixels.fill(0);
+    auto transparent = initial;
+    auto invisible = artwork;
+    Check(mica::PaintNativeHome(transparent, invisible, profile, pixels) &&
+          transparent.size() == initial.size() && !invisible[0].opacity && !invisible[2].opacity,
+          "Transparent GIF frames must not flash the original icon or stop animation");
     for (uint32_t i = 0; i < pixels.size(); ++i) pixels[i] = 0xff000000 | i;
-    Check(mica::PaintHomeImage(full, profile, pixels) && full.size() == initial.size() + 1 + pixels.size(),
-          "A detailed photo fits one complete native frame");
-    // A pending message moves the divider down one row on Stable.
-    // Scrolling can then put that message exactly at Home's usual position.
+    Check(mica::PaintNativeHome(full, artwork, profile, pixels) && full.size() == initial.size() + pixels.size(),
+          "A detailed photo fits one complete native frame without an opaque backing");
+
+    // Pending messages move the divider down one row each, and a scrolled
+    // notification can occupy the exact position normally reserved for Home.
     for (float scroll : {0.f, 17.f, 48.f}) {
         auto inbox = makeScene(1, scroll);
         inbox[1].bounds.y += 48;
         inbox.back().tag = 0;
+        auto checkInbox = [&](Scene scene) {
+            auto sprites = HomeArtwork(1, scroll);
+            if (scroll >= 40) return unchanged(scene, HomeArtwork());
+            auto tile = mica::PaintNativeHome(scene, sprites, profile, pixels);
+            return tile && tile->y == 32 && tile->height == 40 - scroll && sprites[1].opacity == 1;
+        };
         inbox.back().bounds = {-12, 96 - scroll, 16, 8};
-        auto withFlame = inbox;
-        auto flame = profile;
-        flame.homeIcon.mode = mica::HomeIconMode::Flame;
-        auto const fire = mica::PaintHomeFlame(withFlame, flame, 0);
-        // The small notification badge also identifies a hovered row.
+        Check(checkInbox(inbox), "Unread DM markers must never take Home's image or hide it");
         inbox.back().bounds = {40, 104 - scroll, 16, 16};
-        std::vector<mica::SceneQuad> withImage(inbox.begin(), inbox.end());
-        auto const photo = mica::PaintHomeImage(withImage, profile, pixels);
-        Check(scroll < 40 ? fire && photo && fire->height == 40 - scroll && fire->height == photo->height
-                          : !fire && !photo, "Unread DM rows must never take Home's image or hide it");
+        Check(checkInbox(inbox), "A notification badge must also identify a hovered pending row");
         inbox[1].bounds.y += 48;
-        std::vector<mica::SceneQuad> twoRows(inbox.begin(), inbox.end());
-        auto second = twoRows.back();
+        auto second = inbox.back();
         second.bounds = {-12, 144 - scroll, 16, 8};
-        twoRows.push_back(second);
-        auto const doubleInbox = mica::PaintHomeImage(twoRows, profile, pixels);
-        Check(scroll < 40 ? doubleInbox && doubleInbox->y == 32 && doubleInbox->height == 40 - scroll
-                          : !doubleInbox, "Multiple pending conversations share the same Home anchor");
+        inbox.push_back(second);
+        Check(checkInbox(inbox), "Multiple pending conversations share the same Home anchor");
     }
 }
 
@@ -932,6 +988,16 @@ void TestThemes()
           frames.Update(animated, start + std::chrono::milliseconds(120), true) &&
           frames.Pixels()[center] == 0xFF00FF00, "Only visible animated images should advance after the frame delay");
     Check(frames.Update({}, start, false) && frames.Pixels().empty(), "Switching back to Discord releases the image");
+    mica::HomeImageFrames flameFrames(scratch.assets, scratch.originalIcon);
+    auto flameStyle = mica::HomeIconStyle{mica::HomeIconMode::Flame, mica::Ember.flame};
+    Check(flameFrames.Update(flameStyle, start, true) && flameFrames.Animated(),
+          "The built-in flame uses the transparent image decoder");
+    flameStyle.rgb = 0x112233;
+    Check(flameFrames.Update(flameStyle, start + std::chrono::milliseconds(120), true) &&
+          flameFrames.Pixels()[center] == 0xFF00FF00,
+          "Changing the flame color must not restart its animation");
+    Check(flameFrames.Update(animated, start, false) && flameFrames.Pixels()[center] == 0xFFFF0000,
+          "Switching between a flame and a custom icon starts the selected asset");
     std::filesystem::remove(scratch.originalIcon);
     Check(!frames.Update(animated, start, true) && frames.Pixels().empty(), "A missing asset never reuses a stale frame");
 
@@ -1011,6 +1077,8 @@ int main()
         TestAnimationRepaint();
         TestBackgroundPlacement();
         TestRelocatedSignatures();
+        TestBuildCache();
+        TestRendererLayout();
         TestPalette();
         TestMenusAndServerHover();
         TestTooltipTransition();
@@ -1023,5 +1091,5 @@ int main()
     }
     catch (winrt::hresult_error const& error) { std::cerr << winrt::to_string(error.message()) << '\n'; return 1; }
     catch (std::exception const& error) { std::cerr << error.what() << '\n'; return 1; }
-        std::cout << "Native rendering, surface blur, profile glass, menus, server hover, Home images, animation, theme library and startup profile tests passed.\n";
+    std::cout << "Build detection, tooltip transitions, native rendering, surface blur, profile glass, menus, server hover, Home images, animation, theme library and startup profile tests passed.\n";
 }

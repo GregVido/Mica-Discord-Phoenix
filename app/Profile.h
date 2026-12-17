@@ -16,7 +16,14 @@ enum class HdrPolicy : uint32_t { Automatic, Solid, Experimental };
 enum class BorderMode : uint32_t { System, Custom, Hidden };
 enum class CornerMode : uint32_t { System, Square, Small, Rounded };
 enum class HomeIconMode : uint32_t { Discord, Flame, Image };
+enum class FillMode : uint32_t { Solid, Linear, Radial };
 enum Area { WindowBase, TitleBar, Servers, Channels, Chat, Members, Composer, Account, Controls, ProfileCard, DiscordAccent, Shadows, AreaCount };
+
+constexpr bool SupportsGradient(Area area)
+{
+    // The accent and shadow settings already tint native effects.
+    return area >= WindowBase && area <= ProfileCard;
+}
 
 struct FrameStyle {
     BorderMode border{BorderMode::System};
@@ -28,6 +35,9 @@ struct FrameStyle {
 struct PaletteEntry {
     uint32_t rgb;
     uint32_t opacity;
+    FillMode mode{FillMode::Solid};
+    uint32_t rgbB{0xFF985A};
+    uint32_t angle{135};
     bool operator==(PaletteEntry const&) const = default;
 };
 

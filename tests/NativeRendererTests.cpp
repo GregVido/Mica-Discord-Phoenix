@@ -2,6 +2,8 @@
 #include "BuildCacheTests.h"
 #include "LayoutTests.h"
 #include "SettingsShadowTests.h"
+#include "GradientProfileTests.h"
+#include "GradientSceneTests.h"
 #include "../app/PhoenixScene.h"
 #include "../app/Frost.h"
 #include "../app/HomeIcon.h"
@@ -1088,11 +1090,13 @@ int main()
         TestDiscordAccent();
         TestShadows();
         TestSettingsShadow();
+        TestGradientProfiles();
+        TestGradientScene();
         TestChatAndProfile();
         TestHomeFlame();
         TestThemes();
     }
     catch (winrt::hresult_error const& error) { std::cerr << winrt::to_string(error.message()) << '\n'; return 1; }
     catch (std::exception const& error) { std::cerr << error.what() << '\n'; return 1; }
-    std::cout << "Build detection, tooltip transitions, native rendering, surface blur, profile glass, settings shadows, menus, server hover, Home images, animation, theme library and startup profile tests passed.\n";
+    std::cout << "Build detection, tooltip transitions, native rendering, linear and radial gradients, surface blur, profile glass, settings shadows, menus, server hover, Home images, animation, theme library and startup profile tests passed.\n";
 }

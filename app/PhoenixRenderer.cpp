@@ -387,7 +387,7 @@ struct PaintSurface {
 };
 
 constexpr size_t MaxGlassQuads = 2200;
-using HomeImageSurface = PaintSurface<SceneQuad, MaxSceneQuads + MaxGlassQuads + HomeImageSide * HomeImageSide>;
+using HomeImageSurface = PaintSurface<SceneQuad, MaxSceneQuads + MaxGlassQuads + MaxGradientQuads + HomeImageSide * HomeImageSide>;
 using ArtworkSurface = PaintSurface<SceneBitmap, 1024>;
 using BubbleSurface = PaintSurface<SceneQuad, 256>;
 using ArrowSurface = PaintSurface<SceneSymbol, 1024>;

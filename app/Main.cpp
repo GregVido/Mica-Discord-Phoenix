@@ -13,6 +13,7 @@
 #include <microsoft.ui.xaml.window.h>
 #undef GetCurrentTime
 #include "HomeIcon.h"
+#include "GradientBrush.h"
 #include <winrt/Microsoft.UI.Dispatching.h>
 #include <winrt/Microsoft.UI.Composition.h>
 #include <winrt/Microsoft.UI.Windowing.h>
@@ -345,7 +346,6 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
     ComboBox themePicker;
     TextBlock themeHint;
     StackPanel themeActions;
-    StackPanel palettePreview;
     ComboBox borderMode;
     ComboBox cornerMode;
     ColorPicker borderPicker;
@@ -378,15 +378,25 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
     bool configuring{};
     bool installingUpdate{};
 
-    struct SurfaceRow {
-        ColorPicker picker;
-        Button swatch;
-        Slider opacity;
-        TextBlock percentage;
-        Slider blur;
-        TextBlock radius;
-    };
-    std::array<SurfaceRow, mica::AreaCount> rows;
+    std::array<FrameworkElement, 3> themeSections{nullptr, nullptr, nullptr};
+    std::array<Button, 3> themeTabs;
+    std::array<mica::PaletteEntry, mica::AreaCount> editorPalette = mica::Ember.palette;
+    std::array<uint32_t, mica::AreaCount> surfaceBlur{};
+    mica::Area selectedArea{mica::Chat};
+    bool loadingSurface{};
+    ComboBox surfacePicker;
+    std::array<Button, mica::AreaCount> surfaceButtons;
+    std::array<Border, mica::AreaCount> surfaceChips;
+    TextBlock surfaceTitle, surfaceNote;
+    Border fillPreview, opacityPreview, capturePanel;
+    Grid modeRow, angleRow, blurRow, colorRow;
+    std::array<Button, 3> fillButtons;
+    std::array<Button, 2> colorButtons;
+    std::array<ColorPicker, 2> colorPickers;
+    Button swapColors{nullptr};
+    Slider opacitySlider, angleSlider, blurSlider;
+    TextBlock opacityValue, blurValue;
+    NumberBox angleValue;
 
     SettingsWindow(Preference initialLanguage, std::function<void(Preference)> onLanguageChanged,
                    std::optional<EditorState> editor = {})
@@ -664,19 +674,51 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         return Scroll(page);
     }
 
+    static void Highlight(Button const& button, bool active)
+    {
+        button.Background(Brush(active ? L"#583335" : L"#251F2B", active ? 255 : 0));
+        button.BorderBrush(Brush(L"#F69A66", active ? 100 : 0));
+        button.Foreground(Brush(active ? L"#FFCCAA" : L"#D9CADA"));
+        button.FontWeight({static_cast<uint16_t>(active ? 650 : 400)});
+    }
+
+    void ShowThemeSection(size_t index, bool transition)
+    {
+        for (size_t i = 0; i < themeSections.size(); ++i) {
+            Highlight(themeTabs[i], i == index);
+            themeSections[i].Visibility(i == index ? Visibility::Visible : Visibility::Collapsed);
+        }
+        Reveal(themeSections[index], transition && animate);
+    }
+
     UIElement BuildThemes()
     {
-        auto page = Page(Tr(L"Themes"), Tr(L"Preview your changes in Discord and save the look you want to keep."));
-        StackPanel library;
-        library.Spacing(10);
+        Grid page;
+        page.Padding({26, 18, 26, 16});
+        page.RowSpacing(12);
+        RowDefinition head;
+        head.Height({1, GridUnitType::Auto});
+        page.RowDefinitions().Append(head);
+        page.RowDefinitions().Append(RowDefinition());
+        StackPanel header;
+        header.Spacing(10);
+        StackPanel heading;
+        auto title = Text(Tr(L"Themes"), 32);
+        title.FontWeight({650});
+        title.Foreground(Brush(L"#FFF0E8"));
+        heading.Children().Append(title);
+        themeHint.FontSize(13);
+        themeHint.TextWrapping(TextWrapping::Wrap);
+        themeHint.Foreground(Brush(L"#C9B6C7"));
+        heading.Children().Append(themeHint);
         auto apply = IconAction(L"\uE73E", Tr(L"Apply to Discord"), [this] {
             Run([this] { Save(); }, Tr(L"Theme applied to Discord."));
         }, true);
         Accent(apply);
         apply.HorizontalAlignment(HorizontalAlignment::Right);
-        auto heading = SectionTitle(Tr(L"Theme library"));
-        heading.VerticalAlignment(VerticalAlignment::Center);
-        library.Children().Append(ResponsiveColumns(heading, apply, 310));
+        apply.VerticalAlignment(VerticalAlignment::Center);
+        header.Children().Append(ResponsiveColumns(heading, apply, 450, 1.8));
+
         themePicker.HorizontalAlignment(HorizontalAlignment::Stretch);
         Automation::AutomationProperties::SetName(themePicker, Tr(L"Theme library"));
         themePicker.SelectionChanged([this](auto const&, auto const&) {
@@ -693,75 +735,178 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         themeActions.Children().Append(IconAction(L"\uE896", Tr(L"Export theme"), [this] { Export(); }));
         themeActions.Children().Append(IconAction(L"\uE74D", Tr(L"Delete theme"), [this] { DeleteTheme(); }));
         toolbar.Children().Append(themeActions);
-        library.Children().Append(ResponsiveColumns(themePicker, toolbar, 555));
-        themeHint.FontSize(13);
-        themeHint.TextWrapping(TextWrapping::Wrap);
-        themeHint.Foreground(Brush(L"#C9B6C7"));
-        library.Children().Append(themeHint);
-        page.Children().Append(Card(library));
+        Grid libraryPicker;
+        libraryPicker.ColumnSpacing(12);
+        ColumnDefinition caption;
+        caption.Width({1, GridUnitType::Auto});
+        libraryPicker.ColumnDefinitions().Append(caption);
+        libraryPicker.ColumnDefinitions().Append(ColumnDefinition());
+        auto libraryLabel = Text(Tr(L"Theme library"), 13);
+        libraryLabel.VerticalAlignment(VerticalAlignment::Center);
+        libraryLabel.FontWeight({600});
+        libraryLabel.Foreground(Brush(L"#F4C4AA"));
+        libraryPicker.Children().Append(libraryLabel);
+        themePicker.VerticalAlignment(VerticalAlignment::Center);
+        Grid::SetColumn(themePicker, 1);
+        libraryPicker.Children().Append(themePicker);
+        auto library = Card(ResponsiveColumns(libraryPicker, toolbar, 620, 1.25));
+        library.Padding({12, 8, 12, 8});
+        header.Children().Append(library);
 
-        StackPanel look;
-        look.Spacing(11);
-        look.Children().Append(SectionTitle(Tr(L"Backdrop and palette")));
+        Grid tabs;
+        tabs.ColumnSpacing(4);
+        constexpr std::array labels{L"Colors", L"Backdrop", L"Window & icon"};
+        constexpr std::array glyphs{L"\uE790", L"\uE91B", L"\uE7F4"};
+        for (size_t i = 0; i < labels.size(); ++i) {
+            tabs.ColumnDefinitions().Append(ColumnDefinition());
+            auto& tab = themeTabs[i];
+            tab = IconAction(glyphs[i], Tr(labels[i]), [this, i] { ShowThemeSection(i, true); }, true);
+            tab.HorizontalAlignment(HorizontalAlignment::Stretch);
+            Grid::SetColumn(tab, static_cast<int>(i));
+            tabs.Children().Append(tab);
+        }
+        header.Children().Append(tabs);
+        page.Children().Append(header);
+        StackPanel appearance;
+        appearance.Spacing(12);
+        appearance.Children().Append(BuildFrameCard());
+        appearance.Children().Append(BuildHomeIconCard());
+        themeSections = {BuildColors(), BuildBackdrop(), Scroll(appearance)};
+        for (auto const& section : themeSections) {
+            Grid::SetRow(section, 1);
+            page.Children().Append(section);
+        }
+        ShowThemeSection(0, false);
+        // Keep the header fixed at normal sizes. A small or highly scaled
+        // window can scroll the entire page to reach the independent panels.
+        auto viewport = Scroll(page);
+        viewport.HorizontalScrollMode(ScrollMode::Enabled);
+        viewport.HorizontalScrollBarVisibility(ScrollBarVisibility::Auto);
+        viewport.SizeChanged([page](auto const&, SizeChangedEventArgs const& args) {
+            auto const size = args.NewSize();
+            page.Width(std::max(540.0f, size.Width));
+            page.Height(std::max(590.0f, size.Height));
+        });
+        return viewport;
+    }
+
+    ScrollViewer BuildBackdrop()
+    {
+        StackPanel page;
+        page.Spacing(12);
         materials.Header(box_value(Tr(L"Backdrop")));
         materials.MaxColumns(2);
         for (auto label : MaterialLabels) materials.Items().Append(box_value(Tr(label)));
-        StackPanel materialOptions;
-        materialOptions.Spacing(7);
-        materialOptions.Children().Append(materials);
-        keepBackdrop.Header(box_value(Tr(L"Keep backdrop visible in the background")));
-        materialOptions.Children().Append(keepBackdrop);
         StackPanel options;
         options.Spacing(7);
+        keepBackdrop.Header(box_value(Tr(L"Keep backdrop visible in the background")));
         hdr.Header(box_value(Tr(L"HDR text protection")));
         hdr.Items().Append(box_value(Tr(L"Automatic · Solid on HDR")));
         hdr.Items().Append(box_value(Tr(L"Always solid")));
         hdr.Items().Append(box_value(Tr(L"Allow transparency on HDR")));
         Automation::AutomationProperties::SetHelpText(hdr, Tr(L"Transparency on HDR is experimental."));
-        preset.Header(box_value(Tr(L"Palette preset")));
+        options.Children().Append(hdr);
+        options.Children().Append(keepBackdrop);
+        page.Children().Append(Card(ResponsiveColumns(materials, options, 565)));
+        page.Children().Append(BuildWallpaperCard());
+        return Scroll(page);
+    }
+
+    Grid BuildColors()
+    {
+        Grid workspace;
+        workspace.ColumnSpacing(12);
+        ColumnDefinition rail;
+        rail.Width({263, GridUnitType::Pixel});
+        workspace.ColumnDefinitions().Append(rail);
+        workspace.ColumnDefinitions().Append(ColumnDefinition());
+        RowDefinition first;
+        first.Height({1, GridUnitType::Auto});
+        workspace.RowDefinitions().Append(first);
+        workspace.RowDefinitions().Append(RowDefinition());
+
+        StackPanel navigator;
+        navigator.Spacing(8);
+        auto presetLabel = Text(Tr(L"Palette preset"), 13);
+        presetLabel.FontWeight({600});
+        presetLabel.Foreground(Brush(L"#F4C4AA"));
+        presetLabel.Margin({6, 2, 0, 0});
+        navigator.Children().Append(presetLabel);
+        preset.HorizontalAlignment(HorizontalAlignment::Stretch);
+        Automation::AutomationProperties::SetName(preset, Tr(L"Palette preset"));
         preset.Items().Append(box_value(Tr(L"Custom")));
         for (auto const& item : mica::Presets) preset.Items().Append(box_value(item.name));
         preset.SelectedIndex(0);
-        options.Children().Append(preset);
-        options.Children().Append(hdr);
-        look.Children().Append(ResponsiveColumns(materialOptions, options, 565));
-        look.Children().Append(BuildRow(mica::DiscordAccent));
-        page.Children().Append(Card(look));
-        page.Children().Append(BuildWallpaperCard());
-        page.Children().Append(BuildFrameCard());
-        page.Children().Append(BuildHomeIconCard());
-
-        StackPanel palette;
-        palette.Spacing(6);
-        palettePreview = Horizontal(4);
-        palettePreview.Margin({0, 3, 0, 7});
-        palette.Children().Append(palettePreview);
-        protectChatText.Header(box_value(Tr(L"Keep chat text readable")));
-        Automation::AutomationProperties::SetHelpText(protectChatText,
-            Tr(L"Adds a dark layer behind messages and usernames when the main content is translucent."));
-        palette.Children().Append(protectChatText);
-        auto blurHint = Text(Tr(L"Blur softens the background behind each surface. Lower the surface opacity to reveal more detail."), 13);
-        blurHint.Foreground(Brush(L"#C9B6C7"));
-        blurHint.Margin({0, 2, 0, 6});
-        palette.Children().Append(blurHint);
-        for (size_t i = 0; i < rows.size(); ++i) {
-            if (i != mica::DiscordAccent) palette.Children().Append(BuildRow(i));
-            if (i == mica::ProfileCard) palette.Children().Append(BuildProfileCapture());
-        }
         auto reset = IconAction(L"\uE72C", Tr(L"Reset palette"), [this] {
             protectChatText.IsOn(mica::Profile{}.protectChatText);
-            for (auto const& row : rows) row.blur.Value(0);
+            surfaceBlur.fill(0);
             ApplyPreset(mica::Ember);
-        }, true);
-        reset.Margin({0, 9, 0, 0});
-        palette.Children().Append(reset);
-        Expander surfaces;
-        surfaces.Header(box_value(Tr(L"Surface colors, opacity and blur")));
-        surfaces.HorizontalAlignment(HorizontalAlignment::Stretch);
-        surfaces.HorizontalContentAlignment(HorizontalAlignment::Stretch);
-        surfaces.Content(palette);
-        page.Children().Append(surfaces);
-        return Scroll(page);
+        });
+        Grid presets;
+        presets.ColumnSpacing(6);
+        presets.ColumnDefinitions().Append(ColumnDefinition());
+        ColumnDefinition end;
+        end.Width({1, GridUnitType::Auto});
+        presets.ColumnDefinitions().Append(end);
+        Grid::SetColumn(reset, 1);
+        presets.Children().Append(preset);
+        presets.Children().Append(reset);
+        navigator.Children().Append(presets);
+        surfacePicker.HorizontalAlignment(HorizontalAlignment::Stretch);
+        Automation::AutomationProperties::SetName(surfacePicker, Tr(L"Surface"));
+        navigator.Children().Append(surfacePicker);
+        StackPanel list;
+        list.Spacing(2);
+        for (size_t i = 0; i < SurfaceLabels.size(); ++i) {
+            auto const label = Tr(SurfaceLabels[i]);
+            surfacePicker.Items().Append(box_value(label));
+            auto& button = surfaceButtons[i];
+            button = Action(label, [this, i] { SelectSurface(static_cast<mica::Area>(i)); });
+            auto& chip = surfaceChips[i];
+            chip.Width(22);
+            chip.Height(22);
+            chip.CornerRadius({6, 6, 6, 6});
+            chip.BorderThickness({1, 1, 1, 1});
+            chip.BorderBrush(Brush(L"#FFFFFF", 52));
+            auto line = Horizontal(9);
+            line.Children().Append(chip);
+            auto text = Text(label, 13);
+            text.MaxWidth(184);
+            text.VerticalAlignment(VerticalAlignment::Center);
+            line.Children().Append(text);
+            button.Content(line);
+            button.HorizontalAlignment(HorizontalAlignment::Stretch);
+            button.HorizontalContentAlignment(HorizontalAlignment::Left);
+            button.Padding({8, 5, 6, 5});
+            button.CornerRadius({8, 8, 8, 8});
+            list.Children().Append(button);
+        }
+        surfacePicker.SelectionChanged([this](auto const&, auto const&) {
+            if (!loadingSurface && surfacePicker.SelectedIndex() >= 0)
+                SelectSurface(static_cast<mica::Area>(surfacePicker.SelectedIndex()));
+        });
+        navigator.Children().Append(list);
+        auto navigationPanel = Card(Scroll(navigator));
+        navigationPanel.Padding({10, 10, 10, 10});
+        Grid::SetRowSpan(navigationPanel, 2);
+        workspace.Children().Append(navigationPanel);
+        auto editor = Card(Scroll(BuildSurfaceEditor()));
+        Grid::SetRowSpan(editor, 2);
+        Grid::SetColumn(editor, 1);
+        workspace.Children().Append(editor);
+        workspace.SizeChanged([list, picker = surfacePicker, navigationPanel, editor, rail](auto const& sender, SizeChangedEventArgs const& args) {
+            bool const compact = args.NewSize().Width < 675;
+            sender.template as<Grid>().ColumnSpacing(compact ? 0 : 12);
+            list.Visibility(compact ? Visibility::Collapsed : Visibility::Visible);
+            picker.Visibility(compact ? Visibility::Visible : Visibility::Collapsed);
+            rail.Width({compact ? 0.0 : 263.0, GridUnitType::Pixel});
+            Grid::SetColumn(navigationPanel, compact ? 1 : 0);
+            Grid::SetRowSpan(navigationPanel, compact ? 1 : 2);
+            Grid::SetRow(editor, compact ? 1 : 0);
+            Grid::SetRowSpan(editor, compact ? 1 : 2);
+            editor.Margin({0, compact ? 10.0 : 0.0, 0, 0});
+        });
+        return workspace;
     }
 
     Border BuildProfileCapture()
@@ -793,7 +938,8 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
 
     void RefreshProfileCapture()
     {
-        auto const available = rows[mica::ProfileCard].blur.Value() > 0;
+        auto const available = surfaceBlur[mica::ProfileCard] > 0;
+        if (!available && profileCapture.IsOn()) mica::StopProfileCapture();
         // A paused session can always be revoked, even with blur at zero.
         profileCapture.IsEnabled(available || profileCapture.IsOn());
         if (available) {
@@ -806,7 +952,7 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         }
     }
 
-    static Grid SliderRow(wchar_t const* name, Slider const& slider, TextBlock const& amount, double labelWidth = 46)
+    static Grid SliderRow(wchar_t const* name, Slider const& slider, FrameworkElement const& amount, double labelWidth = 46)
     {
         Grid row;
         row.ColumnSpacing(7);
@@ -819,9 +965,11 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         label.MinWidth(labelWidth);
         label.VerticalAlignment(VerticalAlignment::Center);
         row.Children().Append(label);
-        amount.FontSize(13);
-        amount.MinWidth(42);
-        amount.TextAlignment(TextAlignment::Right);
+        if (auto text = amount.try_as<TextBlock>()) {
+            text.FontSize(13);
+            text.MinWidth(42);
+            text.TextAlignment(TextAlignment::Right);
+        }
         amount.VerticalAlignment(VerticalAlignment::Center);
         Grid::SetColumn(slider, 1);
         Grid::SetColumn(amount, 2);
@@ -1247,14 +1395,13 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         for (auto const& theme : themes) themePicker.Items().Append(box_value(hstring(theme.name)));
         themePicker.SelectedIndex(themeSelection + 1);
         refreshingThemes = false;
-        for (auto const& child : themeActions.Children()) child.as<Button>().IsEnabled(themeSelection >= 0);
-        themeHint.Text(themeSelection < 0 ? Tr(L"Select a theme to use it at startup, or apply your own settings.")
-                                          : Tr(L"Selected themes load when Discord starts. Save changes to keep your edits."));
+        themeActions.Visibility(themeSelection >= 0 ? Visibility::Visible : Visibility::Collapsed);
+        themeHint.Text(themeSelection < 0 ? Tr(L"Preview edits live. Apply to keep them at startup.")
+                                          : Tr(L"Save changes to update your selected theme."));
     }
 
     void RefreshPalette()
     {
-        palettePreview.Children().Clear();
         auto const profile = CurrentProfile();
         auto const match = std::ranges::find_if(mica::Presets, [&](auto const& item) { return profile.MatchesPreset(item); });
         auto const saved = match == mica::Presets.end() && themeSelection >= 0 &&
@@ -1262,15 +1409,6 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         auto const label = saved ? hstring(themes.at(themeSelection).name) : hstring(Tr(L"Custom"));
         if (unbox_value<hstring>(preset.Items().GetAt(0)) != label) preset.Items().SetAt(0, box_value(label));
         preset.SelectedIndex(match == mica::Presets.end() ? 0 : static_cast<int>(match - mica::Presets.begin()) + 1);
-        for (size_t i = 0; i < profile.palette.size(); ++i) {
-            Border chip;
-            chip.Width(24);
-            chip.Height(13);
-            chip.CornerRadius({4, 4, 4, 4});
-            chip.Background(Brush(mica::FormatRgb(profile.palette[i].rgb)));
-            ToolTipService::SetToolTip(chip, box_value(Tr(SurfaceLabels[i])));
-            palettePreview.Children().Append(chip);
-        }
     }
 
     void ActivateTheme(int selected)
@@ -1435,106 +1573,253 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         return hwnd;
     }
 
-    Grid BuildRow(size_t i)
+    UIElement BuildSurfaceEditor()
     {
-        Grid color;
-        color.ColumnSpacing(8);
-        color.ColumnDefinitions().Append(ColumnDefinition());
-        ColumnDefinition swatchWidth;
-        swatchWidth.Width({1, GridUnitType::Auto});
-        color.ColumnDefinitions().Append(swatchWidth);
-        auto const surface = Tr(SurfaceLabels[i]);
-        auto label = Text(surface);
-        label.VerticalAlignment(VerticalAlignment::Center);
-        auto& controls = rows[i];
-        controls.swatch.Width(90);
-        controls.picker.IsAlphaEnabled(false);
-        controls.picker.IsHexInputVisible(true);
-        Flyout palette;
-        palette.Content(controls.picker);
-        controls.swatch.Flyout(palette);
-        Automation::AutomationProperties::SetName(controls.swatch, Format(L"{} color", surface));
-        controls.opacity.Minimum(0);
-        controls.opacity.Maximum(100);
-        controls.opacity.StepFrequency(1);
-        Automation::AutomationProperties::SetName(controls.opacity, Format(L"{} opacity", surface));
-        controls.picker.ColorChanged([this, i](auto const&, auto const& args) {
-            PaintSwatch(rows[i].swatch, args.NewColor());
+        StackPanel editor;
+        editor.Spacing(10);
+        editor.Margin({0, 0, 6, 0});
+        Grid header;
+        header.ColumnDefinitions().Append(ColumnDefinition());
+        ColumnDefinition end;
+        end.Width({1, GridUnitType::Auto});
+        header.ColumnDefinitions().Append(end);
+        surfaceTitle = SectionTitle(L"");
+        surfaceTitle.VerticalAlignment(VerticalAlignment::Center);
+        header.Children().Append(surfaceTitle);
+        auto reset = IconAction(L"\uE72C", Tr(L"Reset this surface"), [this] {
+            editorPalette[selectedArea] = selectedArea == mica::DiscordAccent
+                ? mica::DefaultDiscordAccent : mica::Ember.palette[selectedArea];
+            surfaceBlur[selectedArea] = 0;
+            LoadSurface();
             QueueLive();
         });
-        controls.opacity.ValueChanged([this, i](auto const&, auto const& args) {
-            SetPercentage(i, args.NewValue());
-            QueueLive();
-        });
-        if (i == mica::DiscordAccent || i == mica::Shadows) {
-            StackPanel heading;
-            heading.VerticalAlignment(VerticalAlignment::Center);
-            heading.Children().Append(label);
-            auto description = Text(i == mica::DiscordAccent ? Tr(L"Buttons, banners and highlights")
-                                                             : Tr(L"0% hides shadows"), 12);
-            description.Foreground(Brush(L"#C9B6C7"));
-            heading.Children().Append(description);
-            color.Children().Append(heading);
-        } else {
-            color.Children().Append(label);
-        }
-        if (i == mica::DiscordAccent) {
-            auto actions = Horizontal(6);
-            actions.VerticalAlignment(VerticalAlignment::Center);
-            actions.Children().Append(controls.swatch);
-            actions.Children().Append(IconAction(L"\uE72C", Tr(L"Restore Discord blue and original opacity"), [this] {
-                constexpr auto original = mica::DefaultDiscordAccent;
-                SetStyle(mica::DiscordAccent, mica::FormatRgb(original.rgb), original.opacity);
-            }));
-            Grid::SetColumn(actions, 1);
-            color.Children().Append(actions);
-        } else {
-            Grid::SetColumn(controls.swatch, 1);
-            color.Children().Append(controls.swatch);
-        }
-        auto opacity = SliderRow(Tr(L"Opacity"), controls.opacity, controls.percentage);
-        if (i == mica::DiscordAccent) return ResponsiveColumns(color, opacity, 600, 1.4);
+        Grid::SetColumn(reset, 1);
+        header.Children().Append(reset);
+        editor.Children().Append(header);
+        surfaceNote.FontSize(13);
+        surfaceNote.Foreground(Brush(L"#C9B6C7"));
+        surfaceNote.TextWrapping(TextWrapping::Wrap);
+        editor.Children().Append(surfaceNote);
 
-        controls.blur.Minimum(0);
-        controls.blur.Maximum(40);
-        controls.blur.StepFrequency(1);
-        controls.radius.Text(L"0 px");
-        Automation::AutomationProperties::SetName(controls.blur, Format(L"{} blur", surface));
-        Automation::AutomationProperties::SetHelpText(controls.blur,
+        Grid samples;
+        samples.Height(88);
+        samples.ColumnSpacing(6);
+        ColumnDefinition opaque;
+        opaque.Width({3, GridUnitType::Star});
+        samples.ColumnDefinitions().Append(opaque);
+        samples.ColumnDefinitions().Append(ColumnDefinition());
+        Border checker;
+        checker.CornerRadius({12, 12, 12, 12});
+        fillPreview.CornerRadius(checker.CornerRadius());
+        opacityPreview.CornerRadius(checker.CornerRadius());
+        ToolTipService::SetToolTip(fillPreview, box_value(Tr(L"Full color")));
+        ToolTipService::SetToolTip(checker, box_value(Tr(L"With surface opacity")));
+        checker.Child(opacityPreview);
+        checker.SizeChanged([](auto const& sender, SizeChangedEventArgs const& args) {
+            auto const size = args.NewSize();
+            if (size.Width <= 0 || size.Height <= 0) return;
+            sender.template as<Border>().Background(mica::ui::CheckerBrush(
+                static_cast<int>(std::ceil(size.Width)), static_cast<int>(std::ceil(size.Height))));
+        });
+        Grid::SetColumn(checker, 1);
+        samples.Children().Append(fillPreview);
+        samples.Children().Append(checker);
+        samples.SizeChanged([this](auto const&, auto const&) { PaintPreview(); });
+        editor.Children().Append(samples);
+
+        constexpr std::array modes{L"Solid", L"Linear", L"Radial"};
+        modeRow.ColumnSpacing(4);
+        for (size_t i = 0; i < modes.size(); ++i) {
+            modeRow.ColumnDefinitions().Append(ColumnDefinition());
+            auto& button = fillButtons[i];
+            button = Action(Tr(modes[i]), [this, i] {
+                editorPalette[selectedArea].mode = static_cast<mica::FillMode>(i);
+                LoadSurface();
+                QueueLive();
+            });
+            button.HorizontalAlignment(HorizontalAlignment::Stretch);
+            button.MinHeight(36);
+            Grid::SetColumn(button, static_cast<int>(i));
+            modeRow.Children().Append(button);
+        }
+        editor.Children().Append(modeRow);
+
+        colorRow.ColumnSpacing(8);
+        for (auto unit : {GridUnitType::Star, GridUnitType::Auto, GridUnitType::Star}) {
+            ColumnDefinition column;
+            column.Width({1, unit});
+            colorRow.ColumnDefinitions().Append(column);
+        }
+        for (size_t i = 0; i < colorButtons.size(); ++i) {
+            auto& picker = colorPickers[i];
+            picker.IsAlphaEnabled(false);
+            picker.IsHexInputVisible(true);
+            picker.ColorChanged([this, i](auto const&, auto const& args) {
+                if (loadingSurface) return;
+                auto& entry = editorPalette[selectedArea];
+                (i == 0 ? entry.rgb : entry.rgbB) = Rgb(args.NewColor());
+                PaintEndpoint(i);
+                PaintPreview();
+                QueueLive();
+            });
+            auto& button = colorButtons[i];
+            button.HorizontalAlignment(HorizontalAlignment::Stretch);
+            button.Height(45);
+            button.CornerRadius({9, 9, 9, 9});
+            Flyout flyout;
+            flyout.Content(picker);
+            button.Flyout(flyout);
+            Grid::SetColumn(button, static_cast<int>(i * 2));
+            colorRow.Children().Append(button);
+        }
+        swapColors = IconAction(L"\uE8AB", Tr(L"Swap colors"), [this] {
+            auto& entry = editorPalette[selectedArea];
+            std::swap(entry.rgb, entry.rgbB);
+            LoadSurface();
+            QueueLive();
+        });
+        Grid::SetColumn(swapColors, 1);
+        colorRow.Children().Append(swapColors);
+        editor.Children().Append(colorRow);
+
+        angleSlider.Maximum(360);
+        angleSlider.LargeChange(15);
+        angleValue.Minimum(0);
+        angleValue.Maximum(360);
+        angleValue.SmallChange(1);
+        angleValue.LargeChange(15);
+        // Leave room for three digits and WinUI's focused clear button.
+        // The slider already supplies a second way to adjust the value.
+        angleValue.Width(96);
+        angleValue.SpinButtonPlacementMode(NumberBoxSpinButtonPlacementMode::Hidden);
+        Automation::AutomationProperties::SetName(angleValue, Tr(L"Gradient angle in degrees"));
+        angleValue.ValueChanged([this](auto const&, auto const& args) {
+            if (loadingSurface) return;
+            auto const degrees = std::isfinite(args.NewValue()) ? std::round(args.NewValue()) : angleSlider.Value();
+            angleSlider.Value(degrees);
+            if (angleValue.Value() != degrees) angleValue.Value(degrees);
+        });
+        opacitySlider.Maximum(100);
+        blurSlider.Maximum(40);
+        for (auto const& slider : {angleSlider, opacitySlider, blurSlider}) slider.StepFrequency(1);
+        Automation::AutomationProperties::SetName(angleSlider, Tr(L"Gradient angle"));
+        Automation::AutomationProperties::SetHelpText(blurSlider,
             Tr(L"Background blur in pixels. Set to zero to turn it off for this surface."));
-        controls.blur.ValueChanged([this, i](auto const&, auto const& args) {
-            rows[i].radius.Text(std::to_wstring(std::lround(args.NewValue())) + L" px");
-            if (i == mica::ProfileCard) {
-                RefreshProfileCapture();
-                if (profileCapture.IsOn() && args.NewValue() == 0) mica::StopProfileCapture();
-            }
+        angleSlider.ValueChanged([this](auto const&, auto const& args) {
+            if (loadingSurface) return;
+            editorPalette[selectedArea].angle = static_cast<uint32_t>(std::lround(args.NewValue()));
+            PaintPreview();
             QueueLive();
         });
-        auto blur = SliderRow(Tr(L"Blur"), controls.blur, controls.radius);
-        auto adjustments = ResponsiveColumns(opacity, blur, 440);
-        return ResponsiveColumns(color, adjustments, 730, 0.6);
+        opacitySlider.ValueChanged([this](auto const&, auto const& args) {
+            if (loadingSurface) return;
+            editorPalette[selectedArea].opacity = static_cast<uint32_t>(std::lround(args.NewValue()));
+            PaintPreview();
+            QueueLive();
+        });
+        blurSlider.ValueChanged([this](auto const&, auto const& args) {
+            if (loadingSurface) return;
+            surfaceBlur[selectedArea] = static_cast<uint32_t>(std::lround(args.NewValue()));
+            blurValue.Text(std::to_wstring(surfaceBlur[selectedArea]) + L" px");
+            if (selectedArea == mica::ProfileCard) RefreshProfileCapture();
+            QueueLive();
+        });
+        angleRow = SliderRow(Tr(L"Angle (°)"), angleSlider, angleValue, 62);
+        blurRow = SliderRow(Tr(L"Blur"), blurSlider, blurValue, 62);
+        editor.Children().Append(angleRow);
+        editor.Children().Append(SliderRow(Tr(L"Opacity"), opacitySlider, opacityValue, 62));
+        editor.Children().Append(blurRow);
+        protectChatText.Header(box_value(Tr(L"Keep chat text readable")));
+        Automation::AutomationProperties::SetHelpText(protectChatText,
+            Tr(L"Adds a dark layer behind messages and usernames when the main content is translucent."));
+        editor.Children().Append(protectChatText);
+        capturePanel = BuildProfileCapture();
+        editor.Children().Append(capturePanel);
+        return editor;
     }
 
-    void SetPercentage(size_t i, double value)
+    void PaintEndpoint(size_t index)
     {
-        rows[i].percentage.Text(std::to_wstring(std::lround(value)) + Tr(L"%"));
+        auto const& style = editorPalette[selectedArea];
+        auto const color = Color(mica::FormatRgb(index == 0 ? style.rgb : style.rgbB));
+        auto const& button = colorButtons[index];
+        auto const label = style.mode == mica::FillMode::Solid ? Tr(L"Color")
+                         : index == 0 ? Tr(L"Color A") : Tr(L"Color B");
+        PaintSwatch(button, color);
+        auto const caption = std::wstring(label) + L"   " + Hex(color);
+        button.Content(box_value(caption));
+        Automation::AutomationProperties::SetName(button, caption);
     }
 
-    void SetStyle(size_t i, std::wstring_view hex, double opacity)
+    void PaintChip(size_t index)
     {
-        auto const color = Color(hex);
-        rows[i].picker.Color(color);
-        rows[i].opacity.Value(opacity);
-        PaintSwatch(rows[i].swatch, color);
-        SetPercentage(i, opacity);
+        surfaceChips[index].Background(mica::ui::FillBrush(editorPalette[index], 22, 22, false));
+    }
+
+    void PaintPreview()
+    {
+        auto const& style = editorPalette[selectedArea];
+        fillPreview.Background(mica::ui::FillBrush(style, fillPreview.ActualWidth(), fillPreview.ActualHeight(), false));
+        opacityPreview.Background(mica::ui::FillBrush(style, opacityPreview.ActualWidth(), opacityPreview.ActualHeight(), true));
+        PaintChip(selectedArea);
+        opacityValue.Text(std::to_wstring(style.opacity) + Tr(L"%"));
+        if (angleValue.Value() != style.angle) angleValue.Value(style.angle);
+    }
+
+    void SelectSurface(mica::Area area)
+    {
+        if (selectedArea == area) return;
+        selectedArea = area;
+        LoadSurface();
+        Reveal(fillPreview, animate);
+    }
+
+    void LoadSurface()
+    {
+        loadingSurface = true;
+        auto const& style = editorPalette[selectedArea];
+        auto const label = Tr(SurfaceLabels[selectedArea]);
+        surfaceTitle.Text(label);
+        surfacePicker.SelectedIndex(static_cast<int>(selectedArea));
+        for (size_t i = 0; i < surfaceButtons.size(); ++i) Highlight(surfaceButtons[i], i == selectedArea);
+        for (size_t i = 0; i < fillButtons.size(); ++i) Highlight(fillButtons[i], i == static_cast<size_t>(style.mode));
+        auto const gradient = style.mode != mica::FillMode::Solid;
+        auto const supported = mica::SupportsGradient(selectedArea);
+        modeRow.Visibility(supported ? Visibility::Visible : Visibility::Collapsed);
+        surfaceNote.Visibility(supported ? Visibility::Collapsed : Visibility::Visible);
+        surfaceNote.Text(selectedArea == mica::Shadows ? Tr(L"0% hides shadows") : Tr(L"Buttons, banners and highlights"));
+        Grid::SetColumnSpan(colorButtons[0], gradient ? 1 : 3);
+        colorButtons[1].Visibility(gradient ? Visibility::Visible : Visibility::Collapsed);
+        swapColors.Visibility(colorButtons[1].Visibility());
+        angleRow.Visibility(style.mode == mica::FillMode::Linear ? Visibility::Visible : Visibility::Collapsed);
+        blurRow.Visibility(selectedArea == mica::DiscordAccent ? Visibility::Collapsed : Visibility::Visible);
+        protectChatText.Visibility(selectedArea == mica::Chat ? Visibility::Visible : Visibility::Collapsed);
+        capturePanel.Visibility(selectedArea == mica::ProfileCard ? Visibility::Visible : Visibility::Collapsed);
+        colorPickers[0].Color(Color(mica::FormatRgb(style.rgb)));
+        colorPickers[1].Color(Color(mica::FormatRgb(style.rgbB)));
+        PaintEndpoint(0);
+        PaintEndpoint(1);
+        Automation::AutomationProperties::SetName(opacitySlider, Format(L"{} opacity", label));
+        Automation::AutomationProperties::SetName(blurSlider, Format(L"{} blur", label));
+        angleSlider.Value(style.angle);
+        opacitySlider.Value(style.opacity);
+        blurSlider.Value(surfaceBlur[selectedArea]);
+        blurValue.Text(std::to_wstring(surfaceBlur[selectedArea]) + L" px");
+        PaintPreview();
+        RefreshProfileCapture();
+        loadingSurface = false;
+    }
+
+    void LoadPalette()
+    {
+        for (size_t i = 0; i < editorPalette.size(); ++i) PaintChip(i);
+        LoadSurface();
     }
 
     void ApplyPreset(mica::PalettePreset const& item)
     {
-        for (size_t i = 0; i < rows.size(); ++i) {
-            auto const style = item.palette[i];
-            SetStyle(i, mica::FormatRgb(style.rgb), style.opacity);
-        }
+        editorPalette = item.palette;
+        LoadPalette();
         auto icon = homeIcon;
         icon.mode = mica::HomeIconMode::Flame;
         icon.rgb = item.flame;
@@ -1727,11 +2012,9 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         SetFrameEditor(profile.frame);
         SetHomeIcon(profile.homeIcon);
         SetWallpaper(profile.background);
-        for (size_t i = 0; i < rows.size(); ++i) {
-            auto const area = profile.palette[i];
-            SetStyle(i, mica::FormatRgb(area.rgb), area.opacity);
-            rows[i].blur.Value(profile.surfaceBlur[i]);
-        }
+        editorPalette = profile.palette;
+        surfaceBlur = profile.surfaceBlur;
+        LoadPalette();
     }
 
     mica::Profile CurrentProfile() const
@@ -1747,10 +2030,8 @@ struct SettingsWindow : std::enable_shared_from_this<SettingsWindow> {
         if (profile.homeIcon.mode == mica::HomeIconMode::Image && !profile.homeIcon.asset.front()) {
             profile.homeIcon.mode = mica::HomeIconMode::Discord;
         }
-        for (size_t i = 0; i < rows.size(); ++i) {
-            profile.palette[i] = {Rgb(rows[i].picker.Color()), static_cast<uint32_t>(std::lround(rows[i].opacity.Value()))};
-            profile.surfaceBlur[i] = static_cast<uint32_t>(std::lround(rows[i].blur.Value()));
-        }
+        profile.palette = editorPalette;
+        profile.surfaceBlur = surfaceBlur;
         return profile;
     }
 

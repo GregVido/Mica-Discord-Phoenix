@@ -23,7 +23,7 @@
 </p>
 
 <details>
-  <summary>See the theme editor</summary>
+  <summary>See the earlier theme editor (before v0.5.25)</summary>
   <p align="center">
     <a href="assets/theme-editor-a43e16e0.png"><img src="assets/theme-editor-a43e16e0.png" width="900" alt="The theme editor with Ember and Acrylic selected, showing the Discord accent, opacity, window frame and animated Home icon settings"></a>
   </p>
@@ -31,7 +31,7 @@
 
 ## Theme gallery
 
-**Ember** is the default for new profiles. Updating the app keeps your saved look. Choose a preset under **Themes → Backdrop and palette** to preview it in Discord.
+**Ember** is the default for new profiles. Updating the app keeps your saved look. Choose a preset under **Themes → Colors** to preview it in Discord.
 
 All four screenshots use Acrylic on the same desktop. Select an image to see it at full size.
 
@@ -61,11 +61,13 @@ All four screenshots use Acrylic on the same desktop. Select an image to see it 
 ## Make it yours
 
 - Pick **Acrylic**, **Mica**, **Mica Alt**, or **Solid** in the WinUI 3 app.
-- To keep the material visible while working in another app, turn on **Keep backdrop visible in the background** under **Themes → Backdrop and palette**.
-- Set a color and opacity for the Discord accent. Fine-tune the color, opacity and blur of eleven surfaces, including chat, the server rail, sidebars, composer and shadows. **Reset palette** restores Ember's colors and animated Home flame and clears surface blur.
+- To keep the material visible while working in another app, turn on **Keep backdrop visible in the background** under **Themes → Backdrop**.
+- Open **Themes → Colors** and choose a surface from the list. The large preview shows the fill at full strength. The smaller checkerboard shows how the surface opacity affects it.
+- Choose **Solid**, **Linear** or **Radial** for any of the ten background surfaces. Set **Color A** and **Color B**, or swap them with the arrow button. Linear gradients run from A to B at an angle of 0–360° (0° points up, 90° points right). Radial gradients start at A in the center and reach B at the edges.
+- **Discord accent** and **Shadows** have their own single-color controls. **Reset palette** restores Ember's colors and animated Home flame and clears surface blur.
 - Adjust a color, opacity or translucent backdrop while Discord is in the background. Managed clients redraw automatically. **Apply to Discord** saves your current look for future launches.
 - **Keep chat text readable** adds contrast behind messages and usernames as you lower **Main content** opacity. For a frosted profile, start with **Profile card background** at 45% opacity and 20 px of blur.
-- In **Window frame**, choose a system, custom-color, or hidden border and set the corner style. Windows keeps maximized and snapped windows square.
+- In **Themes → Window & icon → Window frame**, choose a system, custom-color, or hidden border and set the corner style. Windows keeps maximized and snapped windows square.
 - Use **Automatic** HDR protection to keep text readable. On HDR it applies your colors with opaque surfaces. **Allow transparency on HDR** is experimental.
 
 ## Quick start
@@ -84,18 +86,18 @@ For a registered client, switching from Electron back to Phoenix in Discord’s 
 
 ## Theme library
 
-- Under **Themes → Backdrop and palette**, use **Discord accent** to recolor blue buttons, banners and highlights in Phoenix. Buttons darken on hover. The slider scales the original opacity, so highlights stay subtler than buttons. The reset arrow restores Discord blue (`#5865F2`) at 100%. Older themes keep the original blue. Text, links and images keep their own colors.
-- In **Themes → Surface colors, opacity and blur**, each surface has its own **Blur** slider from 0 to 40 px. It softens the background under that area while keeping text and controls sharp. You can save, export and import the strengths. Older themes start at 0 px. The effect is easiest to see through translucent surfaces over a detailed background image.
+- Under **Themes → Colors**, use **Discord accent** to recolor blue buttons, banners and highlights in Phoenix. Buttons darken on hover. The slider scales the original opacity, so highlights stay subtler than buttons. The reset arrow restores Discord blue (`#5865F2`) at 100%. Older themes keep the original blue. Text, links and images keep their own colors.
+- In **Themes → Colors**, each surface has its own **Blur** slider from 0 to 40 px. It softens the background under that area while keeping text and controls sharp. You can save, export and import the strengths. Older themes start at 0 px. The effect is easiest to see through translucent surfaces over a detailed background image.
 - For messages visible through a profile, turn on **Blur Discord content behind profiles** and bring Discord to the foreground before opening the card. Mica holds a reduced view of the Discord window in memory and freezes the blurred view behind the open card. Reopen the profile if it was already open or the window was resized. When Windows capture is unavailable, only the underlying background is blurred.
 - Window capture is optional and off by default. Windows may show its capture border. Only the active managed Discord window is sampled, with no recording, upload or desktop capture. Close the card to discard its frozen view. Turn the option off, set profile blur to zero or close the editor to stop sampling. Permission is never saved in a theme or restored at startup.
 - Under **Shadows**, pick a color for the fades above the message box and account panel, at the edge of the chat title and below the search field in Discord settings. Scroll down in the settings sidebar to see the search shadow, then adjust its color and opacity in Mica while the panel stays open. At 0% the shadow disappears. The Windows desktop shadow is unchanged.
 - **New theme** saves the current editor under a name. Choosing a theme in **Theme library** makes it the startup theme for all managed clients. Use **Save changes** to update that theme after adjusting its preview. **Rename** keeps it selected. **Delete** returns to the last custom settings.
-- **Export** writes the displayed theme to a JSON file. **Import** adds a shared theme or an older Mica profile to your library. If a name already exists, the imported theme gets a numbered suffix.
-- **Discord Home icon** lets you keep the original logo, use the built-in animated flame, or pick an image. On supported Phoenix builds, the flame, photos and GIFs are drawn directly in the server rail. They follow Home when you move the window or scroll past unread messages. Mica leaves the original button alone when it can't identify the rail safely.
+- **Export** writes the displayed theme to a JSON file, including the gradient type, both colors and the angle for each surface. Older themes open with solid colors. **Import** adds a shared theme or an older Mica profile to your library. If a name already exists, the imported theme gets a numbered suffix.
+- **Themes → Window & icon → Discord Home icon** lets you keep the original logo, use the built-in animated flame, or pick an image. On supported Phoenix builds, the flame, photos and GIFs are drawn directly in the server rail. They follow Home when you move the window or scroll past unread messages. Mica leaves the original button alone when it can't identify the rail safely.
 - **Animated flame** uses the app’s flame animation in your theme color. The flame and custom GIFs pause extra redraws during server hover, menu navigation and window drags. They resume automatically when idle. Covering Home, minimizing Discord or turning off Windows animations also pauses the extra redraws.
-- **Context menus and tooltips** use the Controls color and keep Discord’s original opacity and fade. Mica darkens bright tooltip colors to keep white labels readable. Keyboard shortcuts retain their original styling. If you preview a theme while a menu or tooltip is open, the preview finishes updating when it closes.
+- **Context menus and tooltips** use Color A from Cards and controls and keep Discord’s original opacity and fade. Mica darkens bright tooltip colors to keep white labels readable. Keyboard shortcuts retain their original styling. If you preview a theme while a menu or tooltip is open, the preview finishes updating when it closes.
 - **Custom Home icons** support PNG, JPG, BMP and animated GIF files up to 2 MB. Transparent edges show the rail underneath. The image is included in theme exports. Still images need no animation timer.
-- **Themes → Background image** accepts JPG, PNG, BMP and animated GIF files up to 16 MB. Adjust opacity, blur and zoom live in Discord. The image fills the window at 100% zoom. Zoom in to move the crop horizontally or vertically. At 50% the crop is centered on that axis. GIFs loop and pause when Discord is minimized. Solid mode and opaque HDR protection hide the image.
+- **Themes → Backdrop → Background image** accepts JPG, PNG, BMP and animated GIF files up to 16 MB. Adjust opacity, blur and zoom live in Discord. The image fills the window at 100% zoom. Zoom in to move the crop horizontally or vertically. At 50% the crop is centered on that axis. GIFs loop and pause when Discord is minimized. Solid mode and opaque HDR protection hide the image.
 - Mica keeps a local copy of each selected background. Theme exports include the original file and its metadata, so remove private images before sharing a theme.
 - **Apply to Discord** saves an edited look as your custom settings without overwriting a named theme. Choose **Current editor** to return to those settings. Unsaved slider and color previews stay temporary.
 

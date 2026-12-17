@@ -68,6 +68,7 @@
     <ClInclude Include="Frost.h" />
     <ClInclude Include="Motion.h" />
     <ClInclude Include="Profile.h" />
+    <ClInclude Include="GradientBrush.h" />
     <ClInclude Include="PhoenixLayout.h" />
     <ClInclude Include="PhoenixRenderer.h" />
     <ClInclude Include="PhoenixScene.h" />

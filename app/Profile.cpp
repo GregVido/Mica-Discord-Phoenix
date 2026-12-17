@@ -33,8 +33,8 @@ namespace {
 using namespace winrt;
 using namespace Windows::Data::Json;
 // The shared packet embeds Profile, so layout changes require a new mapping and lock.
-constexpr auto MapName = L"Local\\MicaDiscordPhoenix.LiveProfile.11";
-constexpr auto LockName = L"Local\\MicaDiscordPhoenix.LiveProfileLock.11";
+constexpr auto MapName = L"Local\\MicaDiscordPhoenix.LiveProfile.12";
+constexpr auto LockName = L"Local\\MicaDiscordPhoenix.LiveProfileLock.12";
 constexpr auto ThemeFormat = L"mica-discord-phoenix-theme";
 constexpr size_t MaxThemes = 128;
 constexpr uint32_t MaxSurfaceBlur = 40;
@@ -45,6 +45,8 @@ constexpr std::array Policies{HdrPolicy::Automatic, HdrPolicy::Solid, HdrPolicy:
 constexpr std::array BorderNames{L"system", L"custom", L"hidden"};
 constexpr std::array CornerNames{L"system", L"square", L"small", L"rounded"};
 constexpr std::array IconNames{L"discord", L"flame", L"image"};
+constexpr std::array FillNames{L"solid", L"linear", L"radial"};
+constexpr uint32_t MaxFillAngle = 360;
 
 template <typename Mode, size_t Count>
 Mode DecodeMode(std::array<wchar_t const*, Count> const& names, std::wstring_view value)
@@ -173,6 +175,11 @@ Profile DecodeProfile(JsonObject const& document)
         defaults.rgb = ParseRgb(color);
         setting(area, L"opacity", defaults.opacity, 0, 100);
         setting(area, L"blur", profile.surfaceBlur[i], 0, MaxSurfaceBlur);
+        if (SupportsGradient(static_cast<Area>(i))) {
+            defaults.mode = DecodeMode<FillMode>(FillNames, area.GetNamedString(L"fill", L"solid"));
+            if (area.HasKey(L"colorB")) defaults.rgbB = ParseRgb(area.GetNamedString(L"colorB"));
+            setting(area, L"angle", defaults.angle, 0, MaxFillAngle);
+        }
     }
     return profile;
 }
@@ -210,9 +217,18 @@ JsonObject EncodeProfile(Profile const& profile)
     JsonObject areas;
     for (size_t i = 0; i < Keys.size(); ++i) {
         JsonObject area;
-        area.SetNamedValue(L"color", JsonValue::CreateStringValue(FormatRgb(profile.palette[i].rgb)));
-        area.SetNamedValue(L"opacity", JsonValue::CreateNumberValue(profile.palette[i].opacity));
+        auto const& entry = profile.palette[i];
+        area.SetNamedValue(L"color", JsonValue::CreateStringValue(FormatRgb(entry.rgb)));
+        area.SetNamedValue(L"opacity", JsonValue::CreateNumberValue(entry.opacity));
         area.SetNamedValue(L"blur", JsonValue::CreateNumberValue(std::min(profile.surfaceBlur[i], MaxSurfaceBlur)));
+        // Keep color as the first stop for earlier readers. Preserve edits to
+        // the second stop and angle even while a solid fill is selected.
+        if (SupportsGradient(static_cast<Area>(i)) &&
+            (entry.mode != FillMode::Solid || entry.rgbB != PaletteEntry{}.rgbB || entry.angle != PaletteEntry{}.angle)) {
+            area.SetNamedValue(L"fill", JsonValue::CreateStringValue(FillNames.at(static_cast<size_t>(entry.mode))));
+            area.SetNamedValue(L"colorB", JsonValue::CreateStringValue(FormatRgb(entry.rgbB)));
+            area.SetNamedValue(L"angle", JsonValue::CreateNumberValue(std::min(entry.angle, MaxFillAngle)));
+        }
         areas.SetNamedValue(Keys[i], area);
     }
     document.SetNamedValue(L"areas", areas);
@@ -481,6 +497,16 @@ std::optional<Profile> LiveProfile::Read()
     state->revision = state->packet->revision;
     auto profile = state->packet->profile;
     for (auto& blur : profile.surfaceBlur) blur = std::min(blur, MaxSurfaceBlur);
+    for (size_t i = 0; i < profile.palette.size(); ++i) {
+        auto& entry = profile.palette[i];
+        if (!SupportsGradient(static_cast<Area>(i))) {
+            entry = {entry.rgb, entry.opacity};
+            continue;
+        }
+        if (entry.mode > FillMode::Radial) entry.mode = FillMode::Solid;
+        entry.angle = std::min(entry.angle, MaxFillAngle);
+        entry.rgbB &= 0xFFFFFFu;
+    }
     return profile;
 }
 

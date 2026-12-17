@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 #include <optional>
 
 namespace mica {
@@ -429,8 +430,154 @@ bool TintTooltipArrows(std::span<SceneSymbol> symbols, std::span<SceneRect const
     return changed;
 }
 
-bool TintScene(std::span<SceneQuad> quads, Profile const& profile, float scale, bool opaque,
-               SceneOverlays* overlays, std::vector<BlurRegion>* regions, bool tintTooltips)
+namespace {
+
+void LinearFill(SceneQuad& quad, SceneColor edge, float angle, float from, float to)
+{
+    quad.tag = SceneQuad::LinearGradient;
+    quad.colorSpace = 0;
+    quad.angle = angle;
+    quad.stops[0] = {quad.color, from};
+    quad.stops[1] = {edge, to};
+}
+
+// GPUI scales the angle vector by the aspect ratio and chooses extent
+// along the dominant axis. Invert that projection to express the gradient
+// in screen pixels. Offset is the amount of B at the center of the quad.
+void ProjectFill(SceneQuad& quad, SceneColor edge, float gx, float gy, float distance, float offset)
+{
+    auto const w = quad.bounds.width, h = quad.bounds.height;
+    if (!(w > 0 && h > 0 && distance > 0)) return;
+    // Keep ties away from the rounding boundary in the shader.
+    if (std::abs(std::abs(gx) - std::abs(gy)) < .0001f * std::abs(gy)) gx *= 1.0002f;
+    auto const extent = std::abs(gx) > std::abs(gy) ? w : h;
+    auto const span = distance / extent;
+    auto const from = .5f - offset * span;
+    auto const angle = 90.f + std::atan2(gy * w, gx * h) * (180.f / std::numbers::pi_v<float>);
+    LinearFill(quad, edge, angle < 0 ? angle + 360.f : angle, from, from + span);
+}
+
+void LinearSurface(SceneQuad& quad, SceneColor edge, uint32_t degrees)
+{
+    auto const angle = static_cast<float>(degrees % 360);
+    if (degrees % 90 == 0) return LinearFill(quad, edge, angle, 0, 1);
+    // Match the editor: opposite corners reach A and B at any CSS angle.
+    auto const radians = (angle - 90.f) * std::numbers::pi_v<float> / 180.f;
+    auto const dx = std::cos(radians), dy = std::sin(radians);
+    auto const distance = std::abs(dx) * quad.bounds.width + std::abs(dy) * quad.bounds.height;
+    ProjectFill(quad, edge, dx, dy, distance, .5f);
+}
+
+struct RadialFill {
+    size_t source;
+    SceneColor edge;
+    unsigned side{};
+    size_t extra{};
+};
+
+constexpr unsigned GridSide = 28;
+struct Bands {
+    struct Band { float start, length, center; };
+    std::array<Band, GridSide> bands;
+    unsigned count{};
+
+    Bands(float start, float length, float clip, float visible, unsigned side)
+    {
+        if (!(length > 0 && length <= 32768 && visible > 0)) return;
+        // More samples near the center, where the direction changes fastest.
+        // Derive the center before clipping so split rounded panels line up.
+        float previous = start;
+        for (unsigned i = 1; i <= side; ++i) {
+            float const u = 2.f * i / side - 1;
+            float const t = .5f + .5f * u * (.2f + .8f * std::abs(u));
+            float const next = i == side ? start + length :
+                std::clamp(std::round(start + length * t), start, start + length);
+            float const left = std::max(previous, clip), right = std::min(next, clip + visible);
+            if (right > left)
+                bands[count++] = {left, right - left, ((previous - start) + (next - start)) / length - 1};
+            previous = next;
+        }
+    }
+};
+
+struct RadialGrid {
+    Bands x, y;
+    RadialGrid(SceneQuad const& q, unsigned side)
+        : x(q.bounds.x, q.bounds.width, q.clip.x, q.clip.width, side),
+          y(q.bounds.y, q.bounds.height, q.clip.y, q.clip.height, side) {}
+};
+
+void PaintCell(SceneQuad& quad, SceneColor edge, Bands::Band x, Bands::Band y)
+{
+    // Approximate elliptical distance sqrt(u² + v²) by its tangent in each
+    // cell. GPUI interpolates between the stops per pixel. Only the clip
+    // changes, keeping the original corners, border and shared center.
+    quad.clip = {x.start, y.start, x.length, y.length};
+    auto const w = quad.bounds.width, h = quad.bounds.height;
+    auto const gx = x.center / w, gy = y.center / h;
+    if (gx == 0 && gy == 0) return;
+    auto const distance = .5f * std::sqrt((x.center * x.center + y.center * y.center) /
+                                          (gx * gx + gy * gy));
+    ProjectFill(quad, edge, gx, gy, distance, 0);
+}
+
+void ExpandRadial(std::vector<SceneQuad>& quads, std::vector<RadialFill>& fills, std::vector<BlurRegion>* regions)
+{
+    if (fills.empty()) return;
+    // Budget all surfaces together before writing anything. A busy settings
+    // sheet gets a coarser mesh, never a partially painted gradient.
+    size_t extra{};
+    for (unsigned resolution = GridSide; resolution >= 2; resolution -= 2) {
+        extra = 0;
+        for (auto& fill : fills) {
+            auto const& q = quads[fill.source];
+            auto const area = q.bounds.width * q.bounds.height;
+            unsigned const ideal = area >= 60000 ? GridSide : area >= 12000 ? 18 : 10;
+            fill.side = std::max(2u, (resolution * ideal / GridSide) & ~1u);
+            RadialGrid const grid(q, fill.side);
+            auto const cells = grid.x.count * grid.y.count;
+            fill.extra = cells ? cells - 1 : 0;
+            extra += fill.extra;
+            if (extra > MaxGradientQuads) break;
+        }
+        if (extra <= MaxGradientQuads) break;
+    }
+    if (extra > MaxGradientQuads) return;
+    if (regions) {
+        for (auto& region : *regions) {
+            if (region.area != ProfileCard) continue;
+            auto const original = region.source;
+            for (auto const& fill : fills) {
+                if (fill.source >= original) break;
+                region.source += fill.extra;
+            }
+        }
+    }
+
+    // Work backwards so no input or drawing order is lost during expansion.
+    auto tail = quads.size();
+    quads.resize(tail + extra);
+    for (auto it = fills.rbegin(); it != fills.rend(); ++it) {
+        auto const original = quads[it->source];
+        if (extra) std::move_backward(quads.begin() + it->source + 1, quads.begin() + tail, quads.begin() + tail + extra);
+        tail = it->source;
+        extra -= it->extra;
+        size_t out = tail + extra;
+        RadialGrid const grid(original, it->side);
+        if (!grid.x.count || !grid.y.count) quads[out] = original;
+        for (unsigned row = 0; row < grid.y.count; ++row) {
+            for (unsigned col = 0; col < grid.x.count; ++col) {
+                auto& cell = quads[out++];
+                cell = original;
+                PaintCell(cell, it->edge, grid.x.bands[col], grid.y.bands[row]);
+            }
+        }
+    }
+}
+
+bool TintSceneImpl(std::span<SceneQuad> quads, Profile const& profile, float scale, bool opaque,
+                   SceneOverlays* overlays, std::vector<BlurRegion>* regions, bool tintTooltips,
+                   std::vector<RadialFill>* radial)
 {
     if (overlays) {
         overlays->visible = overlays->settingsShadow = overlays->transient = false;
@@ -498,12 +645,25 @@ bool TintScene(std::span<SceneQuad> quads, Profile const& profile, float scale, 
         AddRegion(regions, area, size, q.bounds, clip, radius);
         if (area == ProfileCard && regions->size() != count) regions->back().source = i;
     };
+    auto const paint = [&](size_t i, Area area, SceneColor color, bool legible = false, bool scrim = false) {
+        auto& q = quads[i];
+        q.color = legible ? LegibleChat(color, scrim) : color;
+        auto const& style = profile.palette[area];
+        if (!SupportsGradient(area) || style.mode == FillMode::Solid || style.rgb == style.rgbB || !q.color.alpha) return;
+        auto edge = ToSceneColor({style.rgbB, 100});
+        edge.alpha = color.alpha;
+        if (legible) edge = LegibleChat(edge, scrim);
+        if (style.mode == FillMode::Linear)
+            LinearSurface(q, edge, style.angle);
+        else if (style.mode == FillMode::Radial && radial)
+            radial->push_back({i, edge});
+    };
     for (size_t i = 0; i < quads.size(); ++i) {
         auto& quad = quads[i];
         bool const floating = quad.order > quads.front().order;
         if (i == fullProfile || (popout && i >= *popout && i < *popout + RoundedPanelQuads)) {
             collect(i, ProfileCard);
-            quad.color = colors[ProfileCard];
+            paint(i, ProfileCard, colors[ProfileCard]);
             continue;
         }
         if (fullProfile && details && i >= *details && i < *details + RoundedPanelQuads) {
@@ -552,30 +712,45 @@ bool TintScene(std::span<SceneQuad> quads, Profile const& profile, float scale, 
             if (area == Controls && (floating || (bounds.x + bounds.width <= rail && bounds.height <= 56 * scale)))
                 color.alpha *= quad.color.alpha;
             else if (floating && quad.color.alpha <= .02f) continue;
-            if (area == Chat && profile.protectChatText && quad.order == quads[0].order &&
+            bool const legible = area == Chat && profile.protectChatText && quad.order == quads[0].order &&
                 std::abs(bounds.x - navigation) <= 5 * scale && bounds.y <= title + 58 * scale &&
-                bounds.height >= size.height * .55f) {
-                color = LegibleChat(color, !opaque && !chatScrim);
-                chatScrim = true;
-            }
+                bounds.height >= size.height * .55f;
             collect(i, area);
-            quad.color = color;
+            paint(i, area, color, legible, !opaque && !chatScrim);
+            if (legible) chatScrim = true;
         } else if (split && i == 1) {
             quad.bounds = quad.clip = {0, 0, size.width, title};
-            quad.color = colors[TitleBar];
             collect(i, TitleBar);
+            paint(i, TitleBar, colors[TitleBar]);
         } else if (split && i == 2) {
             quad.bounds = quad.clip = {0, title, rail, size.height - title};
-            quad.color = colors[Servers];
             collect(i, Servers);
+            paint(i, Servers, colors[Servers]);
         } else {
-            quad.color = roots++ == 0 ? base : duplicate;
+            paint(i, WindowBase, roots++ == 0 ? base : duplicate);
         }
     }
     if (overlays) {
         overlays->visible = popup;
         overlays->settingsShadow = settingsOrder != 0;
     }
+    return true;
+}
+
+} // namespace
+
+bool TintScene(std::span<SceneQuad> quads, Profile const& profile, float scale, bool opaque,
+               SceneOverlays* overlays, std::vector<BlurRegion>* regions, bool tintTooltips)
+{
+    return TintSceneImpl(quads, profile, scale, opaque, overlays, regions, tintTooltips, nullptr);
+}
+
+bool TintScene(std::vector<SceneQuad>& quads, Profile const& profile, float scale, bool opaque,
+               SceneOverlays* overlays, std::vector<BlurRegion>* regions, bool tintTooltips)
+{
+    std::vector<RadialFill> radial;
+    if (!TintSceneImpl(quads, profile, scale, opaque, overlays, regions, tintTooltips, &radial)) return false;
+    ExpandRadial(quads, radial, regions);
     return true;
 }
 

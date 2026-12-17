@@ -80,6 +80,12 @@ struct SceneOverlays {
 bool TintScene(std::span<SceneQuad> quads, Profile const& profile, float scale, bool opaque,
                SceneOverlays* overlays = nullptr, std::vector<BlurRegion>* regions = nullptr,
                bool tintTooltips = true);
+// The growable scene also supports radial fills. A fixed-size span retains
+// the center color for those surfaces because it cannot add clipped quads.
+inline constexpr size_t MaxGradientQuads = 4096;
+bool TintScene(std::vector<SceneQuad>& quads, Profile const& profile, float scale, bool opaque,
+               SceneOverlays* overlays = nullptr, std::vector<BlurRegion>* regions = nullptr,
+               bool tintTooltips = true);
 bool TintTooltipLayer(std::span<SceneQuad> quads, Profile const& profile);
 bool TintTooltipArrows(std::span<SceneSymbol> symbols, std::span<SceneRect const> bodies, Profile const& profile);
 std::optional<SceneRect> PaintNativeHome(std::vector<SceneQuad>& scene, std::span<SceneBitmap> artwork,

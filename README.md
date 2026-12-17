@@ -23,9 +23,9 @@
 </p>
 
 <details>
-  <summary>See the earlier theme editor (before v0.5.25)</summary>
+  <summary>See the theme editor</summary>
   <p align="center">
-    <a href="assets/theme-editor-a43e16e0.png"><img src="assets/theme-editor-a43e16e0.png" width="900" alt="The theme editor with Ember and Acrylic selected, showing the Discord accent, opacity, window frame and animated Home icon settings"></a>
+    <a href="assets/theme-editor-9c8466b2.jpg"><img src="assets/theme-editor-9c8466b2.jpg" width="900" alt="The Colors tab of the theme editor with the theme library, surface list and Discord accent color and opacity controls"></a>
   </p>
 </details>
 

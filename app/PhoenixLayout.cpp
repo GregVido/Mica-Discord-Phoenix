@@ -33,6 +33,18 @@ constexpr uint8_t SkipPrefix[]{0x44, 0x8B, 0x8D, 0x30, 0x04, 0x00, 0x00, 0x44, 0
                                0x48, 0x89, 0x7C, 0x24, 0x20, 0x48, 0x8D, 0x8D, 0xC0, 0x01, 0x00, 0x00,
                                0x48, 0x89, 0xDA, 0x45, 0x89, 0xF0, 0xE8};
 
+// Stable 2.0.101652 wraps frame preparation like Development, but retains
+// the Stable window, scene and renderer layouts. Match the pair together.
+constexpr auto StableWrappedDrawPattern =
+    "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 78 04 00 00 48 8D AC 24 80 00 00 00 "
+    "66 0F 7F BD E0 03 00 00 66 0F 7F B5 D0 03 00 00 48 C7 85 C8 03 00 00 FE FF FF FF "
+    "48 83 B9 48 15 00 00 00 0F 84 ?? ?? ?? ?? 45 89 C5 48 89 CE 48 89 95 C0 03 00 00 "
+    "48 8B 91 68 04 00 00 48 8B 81 70 04 00 00";
+constexpr auto StableWrappedPreparePattern =
+    "55 56 57 53 48 83 EC 68 48 8D 6C 24 60 48 C7 45 00 FE FF FF FF "
+    "48 89 D7 48 89 CE C6 82 F0 0A 00 00 00 48 8B 9A E8 11 00 00 "
+    "48 89 D1 4C 89 C2 45 89 C8 E8 ?? ?? ?? ?? 48 3B 9F E8 11 00 00 0F 95 C1 0A 8F F0 0A 00 00";
+
 // The newer gpui_renderer_d3d11 build wraps frame preparation in a separate function.
 // Its renderer and scene moved their fields, but the quad format is unchanged.
 constexpr auto D3D11DrawPattern =
@@ -190,9 +202,10 @@ PhoenixLayout FindPhoenixLayout(std::filesystem::path const& path)
                            uint32_t hwndOffset, uint32_t sceneOffset, uint32_t frameHostOffset) {
         PhoenixLayout layout{nt.FileHeader.TimeDateStamp, nt.OptionalHeader.SizeOfImage};
         layout.draw = rva(draw);
+        if (!layout.draw) return PhoenixLayout{};
         layout.prepare = rva(prepare);
         layout.restore = rva(restore);
-        if (!layout.draw || !layout.prepare || layout.restore < textSection.VirtualAddress + 5 ||
+        if (!layout.prepare || layout.restore < textSection.VirtualAddress + 5 ||
             code[layout.restore - textSection.VirtualAddress - 5] != 0xE8 ||
             relativeTarget(layout.restore - 4) != layout.prepare) return PhoenixLayout{};
         layout.rendererWindowOffset = hwndOffset;
@@ -208,6 +221,8 @@ PhoenixLayout FindPhoenixLayout(std::filesystem::path const& path)
         }
         return layout;
     };
+    if (auto layout = match(StableWrappedDrawPattern, StableWrappedPreparePattern, RestorePattern, WindowPattern,
+                            SkipPrefix, 0x1540, 0x6C8, 0x310); layout.HasPalette()) return layout;
     if (auto layout = match(DrawPattern, PreparePattern, RestorePattern, WindowPattern,
                             SkipPrefix, 0x1540, 0x6C8, 0x310); layout.HasPalette()) return layout;
     return match(D3D11DrawPattern, D3D11PreparePattern, D3D11RestorePattern, D3D11WindowPattern,

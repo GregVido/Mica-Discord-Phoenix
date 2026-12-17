@@ -93,7 +93,7 @@ For a registered client, switching from Electron back to Phoenix in Discord’s 
 - **Export** writes the displayed theme to a JSON file. **Import** adds a shared theme or an older Mica profile to your library. If a name already exists, the imported theme gets a numbered suffix.
 - **Discord Home icon** lets you keep the original logo, use the built-in animated flame, or pick an image. On supported Phoenix builds, the flame, photos and GIFs are drawn directly in the server rail. They follow Home when you move the window or scroll past unread messages. Mica leaves the original button alone when it can't identify the rail safely.
 - **Animated flame** uses your palette’s accent. Mica requests up to ten additional redraws per second while Home is visible, which can increase CPU and GPU use. The flame and GIFs pause extra redraws during server hover, menu navigation and window drags. They resume automatically when idle. Covering Home, minimizing Discord or turning off Windows animations also pauses the extra redraws.
-- **Context menus** use the Controls color and keep Discord’s original opacity and fade. Tooltips for Home and servers keep Discord’s own background throughout the animation to prevent a color flash. A theme preview that arrives while a menu is open finishes updating after the menu closes.
+- **Context menus** use the Controls color and keep Discord’s original opacity and fade. Tooltips throughout Discord keep their native colors and shortcut labels during the entire animation. The Home flame and custom images stay behind the Back tooltip. If you preview a theme while a menu or tooltip is open, the preview finishes updating when it closes.
 - **Custom Home icons** support PNG, JPG, BMP and animated GIF files up to 2 MB. The image is included in theme exports. Still images need no animation timer. Only the **Window effects only** compatibility mode uses a separate window for the icon.
 - **Themes → Background image** accepts JPG, PNG, BMP and animated GIF files up to 16 MB. Adjust opacity, blur and zoom live in Discord. The image fills the window at 100% zoom. Zoom in to move the crop horizontally or vertically. At 50% the crop is centered on that axis. GIFs loop and pause when Discord is minimized. Solid mode and opaque HDR protection hide the image.
 - Mica keeps a local copy of each selected background. Theme exports include the original file and its metadata, so remove private images before sharing a theme.
@@ -101,7 +101,7 @@ For a registered client, switching from Electron back to Phoenix in Discord’s 
 
 ## Discord compatibility
 
-Mica checks the rendering layout of the installed Discord build. The native palette and Acrylic work on **Discord Phoenix Stable 2.0.101321 x64** and **Development 2.0.101686 x64**. If Discord changes its renderer, Mica may need an update. Classic clients and unrecognized Phoenix builds use **Window effects only**, where Discord's panels may stay opaque.
+Mica checks the rendering layout of the installed Discord build. The native palette and Acrylic have been tested on **Discord Phoenix Stable 2.0.101321 and 2.0.101652 x64** and **Development 2.0.101686 x64**. If Discord changes its renderer, Mica may need an update. Classic clients and unrecognized Phoenix builds use **Window effects only**, where Discord's panels may stay opaque.
 
 ## Updates
 

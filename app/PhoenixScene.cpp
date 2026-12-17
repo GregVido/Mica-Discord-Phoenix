@@ -77,6 +77,30 @@ bool SameBounds(SceneRect const& a, SceneRect const& b)
 
 constexpr size_t RoundedPanelQuads = 5;
 
+bool TooltipFill(SceneQuad const& q)
+{
+    // Phoenix composites the fade independently. Its first ordinary paint
+    // is already opaque, whether the bubble is above, below or beside a button.
+    static const auto fill = ToSceneColor({0x242429, 100});
+    auto const& c = q.color;
+    if (std::abs(c.hue - fill.hue) > .002f ||
+        std::abs(c.saturation - fill.saturation) > .002f ||
+        std::abs(c.lightness - fill.lightness) > .002f) return false;
+    // Rounded bodies can arrive as one quad or a center and four edge clips.
+    // A window-wide scissor on a flat button is not a rounded center.
+    auto const& b = q.bounds;
+    auto const& cull = q.clip;
+    return q.corners != std::array<float, 4>{} ||
+           (cull.x > b.x && cull.y > b.y && cull.width < b.width && cull.height < b.height);
+}
+
+bool Contains(SceneRect const& outer, SceneRect const& inner)
+{
+    return inner.x >= outer.x && inner.y >= outer.y &&
+           inner.x + inner.width <= outer.x + outer.width &&
+           inner.y + inner.height <= outer.y + outer.height;
+}
+
 std::optional<size_t> FindProfilePanel(std::span<SceneQuad const> quads, float width, float scale, uint32_t minimumOrder)
 {
     // GPUI draws rounded panels as one inner clip and four edge clips over the same bounds.
@@ -223,7 +247,7 @@ void TintShadows(std::span<SceneQuad> scene, SceneColor tint, float rail, float 
 
 struct HomeSlot {
     SceneRect button, visible;
-    std::optional<uint32_t> overlay;
+    uint32_t order;
 };
 
 // The rail mask stays put as Home, pending DMs and the divider scroll.
@@ -258,9 +282,11 @@ std::optional<HomeSlot> HomeTile(std::span<SceneQuad const> scene)
             if (top > rail.y + unit || top + 40 * unit <= rail.y) return {};
             SceneRect const button{16 * unit, top, 40 * unit, 40 * unit};
             auto const visibleTop = std::max(top, rail.y);
-            HomeSlot slot{button, {button.x, visibleTop, button.width, top + button.height - visibleTop}};
-            auto const& tile = slot.visible;
             auto const below = scene.front().order;
+            // Home's glyph is still visible in the layer just above the rail.
+            // Start the next layer with our icon, before any popup in it.
+            HomeSlot slot{button, {button.x, visibleTop, button.width, top + button.height - visibleTop}, below + 2};
+            auto const& tile = slot.visible;
             for (auto const& q : scene) {
                 if (q.order <= below || q.tag != 0 || q.color.alpha <= 0) continue;
                 auto const& b = q.bounds;
@@ -271,12 +297,11 @@ std::optional<HomeSlot> HomeTile(std::span<SceneQuad const> scene)
                     bottom <= tile.y || clippedTop >= tile.y + tile.height) continue;
                 bool const covers = left <= tile.x && clippedTop <= tile.y &&
                                     right >= tile.x + tile.width && bottom >= tile.y + tile.height;
-                // Modals can start halfway across the Home icon. Draw in
-                // the layer below the sheet and let it clip or dim the icon.
-                bool const sheet = b.width >= rail.width * 2 && b.height >= 96 * unit;
-                if (!covers && !sheet) continue;
                 if (covers && q.color.alpha >= 1 && q.corners == std::array<float, 4>{}) return {};
-                slot.overlay = slot.overlay ? std::min(*slot.overlay, q.order) : q.order;
+                // A tooltip can cover just a corner. Only lower Home for
+                // paints extending outside the button, never its own hover.
+                if (covers || !Contains(button, b))
+                    slot.order = std::min(slot.order, q.order);
             }
             return slot;
         }
@@ -286,16 +311,9 @@ std::optional<HomeSlot> HomeTile(std::span<SceneQuad const> scene)
 
 size_t HomeInsertion(std::span<SceneQuad const> scene, HomeSlot const& slot)
 {
-    if (!slot.overlay) return scene.size();
     return static_cast<size_t>(std::ranges::find_if(scene, [&](SceneQuad const& q) {
-        return q.order >= *slot.overlay;
+        return q.order >= slot.order;
     }) - scene.begin());
-}
-
-uint32_t HomeOrder(std::span<SceneQuad const> scene, HomeSlot const& slot)
-{
-    if (slot.overlay) return *slot.overlay - 1;
-    return std::max(scene.front().order + 3, scene.back().order);
 }
 
 // A solid rounded fill is often split into its rectangular center and four
@@ -332,7 +350,7 @@ bool CompleteFill(std::span<SceneQuad const> parts)
 
 constexpr size_t FlameParts = 12;
 
-void DrawFlame(std::span<SceneQuad> parts, HomeSlot const& slot, uint32_t order, Profile const& profile, float phase)
+void DrawFlame(std::span<SceneQuad> parts, HomeSlot const& slot, Profile const& profile, float phase)
 {
     // All coordinates are local to the 40-unit Home button.
     auto const& tile = slot.button;
@@ -345,7 +363,7 @@ void DrawFlame(std::span<SceneQuad> parts, HomeSlot const& slot, uint32_t order,
         auto& q = parts[index++];
         q = {};
         q.bounds = q.clip = local(r);
-        q.order = order;
+        q.order = slot.order;
         q.corners.fill(radius * scale);
         q.color = color;
         return q;
@@ -435,6 +453,7 @@ bool TintScene(std::span<SceneQuad> quads, Profile const& profile, float scale, 
     bool const tintAccent = profile.palette[DiscordAccent] != DefaultDiscordAccent;
     bool const keepAccentColor = profile.palette[DiscordAccent].rgb == DefaultDiscordAccent.rgb;
     bool chatScrim{}, popup{};
+    SceneQuad const* tooltip{};
     unsigned roots = 0;
     size_t groupedUntil{};
     auto const collect = [&](size_t i, Area area) {
@@ -459,9 +478,7 @@ bool TintScene(std::span<SceneQuad> quads, Profile const& profile, float scale, 
     };
     for (size_t i = 0; i < quads.size(); ++i) {
         auto& quad = quads[i];
-        if (tintAccent && TintDiscordAccent(quad, colors[DiscordAccent], keepAccentColor)) continue;
         bool const floating = quad.order > quads.front().order;
-        if (!Dark(quad, floating ? 0.f : .02f)) continue;
         if (i == fullProfile || (popout && i >= *popout && i < *popout + RoundedPanelQuads)) {
             collect(i, ProfileCard);
             quad.color = colors[ProfileCard];
@@ -469,6 +486,16 @@ bool TintScene(std::span<SceneQuad> quads, Profile const& profile, float scale, 
         }
         if (fullProfile && details && i >= *details && i < *details + RoundedPanelQuads) {
             quad.color.alpha = 0; // The outer profile already supplies the selected background.
+            continue;
+        }
+        // Keep the entire tooltip, including borders and shortcut keys,
+        // out of the color and blur passes. Profile panels take precedence.
+        if (floating && tooltip && quad.order >= tooltip->order && Contains(tooltip->bounds, quad.bounds)) continue;
+        if (tintAccent && TintDiscordAccent(quad, colors[DiscordAccent], keepAccentColor)) continue;
+        if (!Dark(quad, floating ? 0.f : .02f)) continue;
+        if (floating && TooltipFill(quad)) {
+            tooltip = &quad;
+            popup = true;
             continue;
         }
         if (floating && SameBounds(quad.bounds, size)) {
@@ -488,15 +515,6 @@ bool TintScene(std::span<SceneQuad> quads, Profile const& profile, float scale, 
                 auto const opacity = quad.color.alpha;
                 quad.color = colors[Controls];
                 quad.color.alpha = opacity;
-                continue;
-            }
-            // Phoenix composites the tooltip fade before exposing the solid
-            // fill here. Tinting or blurring it at that point causes a flash.
-            // Use the actual rail width so this also follows Discord zoom.
-            float const unit = rail / 72.f;
-            if (floating && std::abs(bounds.x - (rail - 4 * unit)) <= 8 * unit &&
-                bounds.width >= 32 * unit && bounds.height >= 24 * unit && bounds.height <= 96 * unit) {
-                popup = true;
                 continue;
             }
             auto const area = Classify(quad.bounds, size, rail, navigation, title, scale);
@@ -647,7 +665,7 @@ std::optional<SceneRect> PaintHomeFlame(std::span<SceneQuad> quads, Profile cons
     }
     auto const kept = quads.first(target);
     auto const insertion = HomeInsertion(kept, *slot);
-    DrawFlame(quads.subspan(target), *slot, HomeOrder(kept, *slot), profile, phase);
+    DrawFlame(quads.subspan(target), *slot, profile, phase);
     std::rotate(quads.begin() + insertion, quads.begin() + target, quads.end());
     return tile;
 }
@@ -658,7 +676,7 @@ std::optional<SceneRect> AddHomeFlame(std::vector<SceneQuad>& quads, Profile con
     auto const slot = HomeTile(quads);
     if (!slot) return {};
     std::array<SceneQuad, FlameParts> flame{};
-    DrawFlame(flame, *slot, HomeOrder(quads, *slot), profile, phase);
+    DrawFlame(flame, *slot, profile, phase);
     quads.insert(quads.begin() + HomeInsertion(quads, *slot), flame.begin(), flame.end());
     return slot->visible;
 }
@@ -669,7 +687,7 @@ std::optional<SceneRect> PaintHomeImage(std::vector<SceneQuad>& quads, Profile c
     if (profile.homeIcon.mode != HomeIconMode::Image || pixels.size() != HomeImageSide * HomeImageSide) return {};
     auto const slot = HomeTile(quads);
     if (!slot) return {};
-    auto const order = HomeOrder(quads, *slot);
+    auto const order = slot->order;
     auto const position = HomeInsertion(quads, *slot);
     auto const previousSize = quads.size();
     auto const& tile = slot->button;

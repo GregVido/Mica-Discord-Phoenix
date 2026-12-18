@@ -301,60 +301,86 @@ uint32_t TintShadows(std::span<SceneQuad> scene, SceneColor tint, float rail, fl
 }
 
 struct HomeSlot {
-    SceneRect button, visible, rail;
+    SceneRect button, visible;
+    std::array<SceneBitmap*, 2> sprites{};
 };
 
-// The rail mask stays put as Home, pending DMs and the divider scroll.
-std::optional<HomeSlot> HomeTile(std::span<SceneQuad const> scene)
+// Identify Home by the two paints in the current rail, never by a rectangle
+// from a previous frame. The root and glyph may reuse different cached clips.
+std::optional<HomeSlot> HomeTile(std::span<SceneQuad const> scene, std::span<SceneBitmap> artwork,
+                                 HomeArtworkKey* known)
 {
-    for (auto const& quad : scene) {
-        auto const& rect = quad.bounds;
-        auto const& rail = quad.clip;
-        if (quad.order != scene.front().order || quad.tag != 0 || rail.x != 0 ||
-            rail.width < 32 || rail.width > 360 || rail.height < rail.width) continue;
+    auto const order = scene.front().order;
+    auto const divider = std::ranges::find_if(scene, [order](SceneQuad const& q) {
+        auto const& r = q.bounds;
+        auto const& rail = q.clip;
         auto const unit = rail.width / 72;
-        auto const near = [unit](float a, float b) { return std::abs(a - b) <= 1.5f * unit; };
-        if (rect.height > 0 && rect.height <= 2 * unit && near(rect.width, 32 * unit) &&
-            near(rect.x, 20 * unit) && rail.y > 0 && rect.y <= rail.y + rail.height) {
-            float top = rect.y - 48 * unit;
-            // Unread DMs get their own rows above the first divider. Their
-            // short left markers and notification badges move with them.
-            // Count them even when the last one occupies Home's usual spot.
-            for (size_t rows = 0; rows < scene.size() && top + 40 * unit > rail.y; ++rows) {
-                bool const pending = std::ranges::any_of(scene, [&](SceneQuad const& part) {
-                    if (part.tag != 0) return false;
-                    auto const& b = part.bounds;
-                    bool const marker = near(b.x, -12 * unit) && near(b.width, 16 * unit) &&
-                        near(b.height, 8 * unit) && near(b.y, top + 16 * unit);
-                    bool const badge = near(b.x + b.width, 56 * unit) && b.width >= 15 * unit &&
-                        b.width <= 36 * unit && near(b.height, 16 * unit) && near(b.y, top + 24 * unit);
-                    return marker || badge;
-                });
-                if (!pending) break;
-                top -= 48 * unit;
-            }
-            if (top > rail.y + unit || top + 40 * unit <= rail.y) return {};
-            SceneRect const button{16 * unit, top, 40 * unit, 40 * unit};
-            auto const visibleTop = std::max(top, rail.y);
-            auto const below = scene.front().order;
-            HomeSlot slot{button, {button.x, visibleTop, button.width, top + button.height - visibleTop}, rail};
-            auto const& tile = slot.visible;
-            for (auto const& q : scene) {
-                if (q.order <= below || q.tag != 0 || q.color.alpha <= 0) continue;
-                auto const& b = q.bounds;
-                auto const& c = q.clip;
-                auto const left = std::max(b.x, c.x), right = std::min(b.x + b.width, c.x + c.width);
-                auto const clippedTop = std::max(b.y, c.y), bottom = std::min(b.y + b.height, c.y + c.height);
-                if (right <= tile.x || left >= tile.x + tile.width ||
-                    bottom <= tile.y || clippedTop >= tile.y + tile.height) continue;
-                bool const covers = left <= tile.x && clippedTop <= tile.y &&
-                                    right >= tile.x + tile.width && bottom >= tile.y + tile.height;
-                if (covers && q.color.alpha >= 1 && q.corners == std::array<float, 4>{}) return {};
-            }
-            return slot;
-        }
+        return q.order == order && q.tag == 0 && rail.x == 0 && rail.y > 0 &&
+               rail.width >= 32 && rail.width <= 360 && rail.height >= rail.width &&
+               r.height > 0 && r.height <= 2 * unit && std::abs(r.width - 32 * unit) <= 1.5f * unit &&
+               std::abs(r.x - 20 * unit) <= 1.5f * unit && r.y <= rail.y + rail.height;
+    });
+    if (divider == scene.end()) return {};
+    auto const& rail = divider->clip;
+    auto const unit = rail.width / 72;
+    float const side = 40 * unit, pitch = 48 * unit;
+    auto const near = [](float a, float b) { return std::abs(a - b) <= 1.01f; };
+    HomeSlot slot{};
+    HomeArtworkKey current{};
+    for (auto& art : artwork) {
+        auto const& clip = art.clip;
+        auto const& b = art.bounds;
+        auto const relativeY = b.y - clip.y;
+        if (!near(b.x, 16 * unit) || !near(b.width, side) || !near(b.height, side) ||
+            !near(clip.x, rail.x) || !near(clip.width, rail.width) ||
+            !(relativeY <= unit && relativeY + side > 0)) continue;
+        // A resize often leaves the old bottom edge in the cached artwork.
+        // Only the mask over the visible part of Home has to agree.
+        auto const index = art.order - order;
+        if (index >= slot.sprites.size() || slot.sprites[index] || art.kind != 1 ||
+            !(art.opacity > 0 && art.opacity <= 1) || art.width <= 0 || art.width != art.height ||
+            art.width > 512 || art.corners != std::array<float, 4>{} ||
+            !(clip.height >= relativeY + side - 1.01f && std::isfinite(clip.height))) return {};
+        slot.sprites[index] = &art;
+        current.parts[index] = {art.texture, art.tile, art.x, art.y, art.width};
     }
-    return {};
+    auto const [base, glyph] = slot.sprites;
+    if (!base || !glyph) return {};
+    float const offset = base->bounds.y - base->clip.y;
+    if (!near(offset, glyph->bounds.y - glyph->clip.y) ||
+        !near(base->bounds.x, glyph->bounds.x) || !near(base->bounds.width, glyph->bounds.width) ||
+        !near(base->bounds.height, glyph->bounds.height)) return {};
+
+    // A notification can move the divider before its badge exists. Check
+    // the row spacing, without requiring every intervening badge to paint.
+    // A transient hover marker alone is not evidence that Home became a DM.
+    auto const top = rail.y + offset;
+    auto const gap = divider->bounds.y - top;
+    auto const rows = std::round(gap / pitch);
+    auto const recognized = known && current.parts[0] != current.parts[1] && *known == current;
+    if (!(gap >= side && std::isfinite(gap))) return {};
+    if (!recognized && (!near(gap, rows * pitch) || base->opacity != 1 || glyph->opacity != 1)) return {};
+    slot.button = {16 * unit, top, side, side};
+    slot.visible = {slot.button.x, std::max(top, rail.y), side, side + std::min(offset, 0.f)};
+    auto const& tile = slot.visible;
+    auto const aligned = [unit](float a, float b) { return std::abs(a - b) <= 1.5f * unit; };
+    for (auto const& q : scene) {
+        if (q.tag != 0) continue;
+        auto const& b = q.bounds;
+        // A scrolled unread avatar can occupy the exact Home position.
+        bool const badge = aligned(b.x + b.width, 56 * unit) && b.width >= 15 * unit &&
+            b.width <= 36 * unit && aligned(b.height, 16 * unit) && aligned(b.y, top + 24 * unit);
+        bool const marker = aligned(b.x, -12 * unit) && aligned(b.width, 16 * unit) &&
+            aligned(b.height, 8 * unit) && aligned(b.y, top + 16 * unit);
+        if (badge || (marker && !recognized)) return {};
+        if (q.order <= order || q.color.alpha < 1 || q.corners != std::array<float, 4>{}) continue;
+        auto const& c = q.clip;
+        if (std::max(b.x, c.x) <= tile.x && std::max(b.y, c.y) <= tile.y &&
+            std::min(b.x + b.width, c.x + c.width) >= tile.x + tile.width &&
+            std::min(b.y + b.height, c.y + c.height) >= tile.y + tile.height) return {};
+    }
+    if (known) *known = current;
+    return slot;
 }
 
 // A solid rounded fill is often split into its rectangular center and four
@@ -836,34 +862,14 @@ std::vector<SceneQuad> ProfileGlass(FrostGrid const& grid, BlurRegion const& car
 }
 
 std::optional<SceneRect> PaintNativeHome(std::vector<SceneQuad>& quads, std::span<SceneBitmap> artwork,
-                                        Profile const& profile, std::span<uint32_t const> pixels)
+                                        Profile const& profile, std::span<uint32_t const> pixels, HomeArtworkKey* known)
 {
     if (profile.homeIcon.mode == HomeIconMode::Discord || quads.empty() ||
         pixels.size() != HomeImageSide * HomeImageSide) return {};
-    auto const slot = HomeTile(quads);
+    auto const slot = HomeTile(quads, artwork, known);
     if (!slot) return {};
     auto const& tile = slot->button;
     auto const order = quads.front().order;
-    // The two native Home sprites share the button and scroll mask. An
-    // incomplete/ambiguous pair could be a DM avatar. Leave it untouched.
-    std::array<SceneBitmap*, 2> home{};
-    for (auto& art : artwork) {
-        // Cached sprites keep their original coordinates during scrolling.
-        // Their clip moves by the opposite amount. Compare rail-relative
-        // positions and tolerate a pixel of rounding during a resize.
-        auto const& rail = slot->rail;
-        auto const near = [](float a, float b) { return std::abs(a - b) <= 1.01f; };
-        if (!near(art.bounds.x, tile.x) || !near(art.bounds.y - art.clip.y, tile.y - rail.y) ||
-            !near(art.bounds.width, tile.width) || !near(art.bounds.height, tile.height) ||
-            !near(art.clip.x, rail.x) || !near(art.clip.width, rail.width) ||
-            !near(art.clip.y + art.clip.height, rail.y + rail.height)) continue;
-        auto const index = art.order - order;
-        if (index >= home.size() || home[index] || art.kind != 1 || art.opacity != 1 ||
-            art.width <= 0 || art.width != art.height || art.width > 512 ||
-            art.corners != std::array<float, 4>{}) return {};
-        home[index] = &art;
-    }
-    if (!home[0] || !home[1] || home[0]->bounds != home[1]->bounds || home[0]->clip != home[1]->clip) return {};
 
     // Paint in the rail itself, below even the first composited popup frame.
     auto const position = std::ranges::find_if(quads, [order](SceneQuad const& q) {
@@ -913,7 +919,7 @@ std::optional<SceneRect> PaintNativeHome(std::vector<SceneQuad>& quads, std::spa
     }
     // Even a completely transparent GIF frame or the last clipped pixels
     // must keep the original sprites hidden until the next animation frame.
-    for (auto* part : home) part->opacity = 0;
+    for (auto* part : slot->sprites) part->opacity = 0;
     std::rotate(quads.begin() + position, quads.begin() + previousSize, quads.end());
     return slot->visible;
 }

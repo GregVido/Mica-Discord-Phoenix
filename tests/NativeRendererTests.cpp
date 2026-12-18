@@ -4,6 +4,7 @@
 #include "SettingsShadowTests.h"
 #include "GradientProfileTests.h"
 #include "GradientSceneTests.h"
+#include "HomeDecodeTests.h"
 #include "../app/PhoenixScene.h"
 #include "../app/Frost.h"
 #include "../app/HomeIcon.h"
@@ -614,6 +615,28 @@ void TestChatAndProfile()
           "An opaque frame must release all previous blur regions");
 }
 
+void TestHomeRecovery()
+{
+    using namespace std::chrono_literals;
+    using mica::PaintRequest;
+    mica::HomeRecovery retry;
+    auto const now = std::chrono::steady_clock::time_point{} + 72h;
+    retry.Observe(false, false, now);
+    Check(!retry.Due(now + 1h), "A hidden rail cannot start periodic redraws");
+    retry.Observe(true, false, now);
+    retry.Observe(false, false, now + 190ms);
+    Check(!retry.Due(now + 199ms) && retry.Due(now + 200ms),
+          "Additional incomplete paints must not postpone Home recovery");
+    // A long hover can defer both attempts until the caller sees an idle window.
+    Check(retry.Take(now + 1h) == PaintRequest::Animation &&
+          retry.Take(now + 1h + 100ms) == PaintRequest::None &&
+          retry.Take(now + 1h + 650ms) == PaintRequest::Preview &&
+          retry.Take(now + 2h) == PaintRequest::None, "Only two idle attempts per lost Home");
+    retry.Observe(true, false, now + 2h);
+    retry.Observe(false, true, now + 2h + 50ms);
+    Check(!retry.Due(now + 3h), "A normal Discord frame cancels all remaining retries");
+}
+
 void TestHomeFlame()
 {
     using Scene = std::vector<mica::SceneQuad>;
@@ -686,6 +709,62 @@ void TestHomeFlame()
     }
 
     auto const initial = makeScene(1, 0);
+    for (auto mode : {mica::HomeIconMode::Flame, mica::HomeIconMode::Image}) {
+        profile.homeIcon.mode = mode;
+        // A top resize on Stable kept the sprites' height at 703 while the
+        // divider mask went to 714, then 725. Exercise the reverse direction too.
+        for (auto height : {714.f, 725.f, 342.f, 1100.f}) {
+            auto scene = initial;
+            scene[0].bounds.height = scene[0].clip.height = height + 82;
+            scene[1].clip.height = height;
+            auto art = HomeArtwork();
+            art[0].clip.height = 703;
+            art[2].clip.height = height == 714 ? 703 : height;
+            auto const tile = mica::PaintNativeHome(scene, art, profile, pixels);
+            Check(tile && *tile == mica::SceneRect{16, 32, 40, 40} &&
+                  !art[0].opacity && !art[2].opacity && art[1].opacity == 1,
+                  "Only the visible Home area must be covered by both resize masks");
+        }
+        mica::HomeArtworkKey key{};
+        auto draw = [&](float divider, bool hover, float opacity, bool newPair = false, bool badge = false) {
+            auto scene = initial;
+            scene[1].bounds.y = divider;
+            if (hover) {
+                auto marker = scene[1];
+                marker.bounds = {-12, 48, 16, 8};
+                scene.push_back(marker);
+            }
+            if (badge) {
+                auto number = scene[1];
+                number.bounds = {40, 56, 16, 16};
+                scene.push_back(number);
+            }
+            auto art = HomeArtwork();
+            art[0].tile = newPair ? 72 : 17;
+            art[2].tile = 25;
+            art[2].opacity = opacity;
+            auto const slot = mica::PaintNativeHome(scene, art, profile, pixels, &key);
+            Check(art[1].opacity == 1, "The DM beneath Home always retains its image");
+            if (!slot) Check(art[0].opacity == 1 && art[2].opacity == opacity && scene.size() == 4u + hover + badge,
+                             "Rejecting uncertain artwork must leave the entire frame intact");
+            return slot.has_value();
+        };
+        Check(!draw(80, true, 1), "An unread marker is ambiguous before Home is known");
+        Check(draw(80, false, 1) && draw(80, true, .75f) && draw(80, true, 1),
+              "Verified Home remains visible through the hover indicator and sprite fade");
+        Check(draw(94, false, 1) && draw(123, false, 1) && draw(128, false, 1) && draw(176, true, 1),
+              "Home survives notification insertion, delayed badges and multiple unread rows");
+        Check(!draw(80, true, 1, true) && !draw(80, false, 1, false, true),
+              "A previous hit never authorizes another avatar or a numbered notification");
+        key = {};
+        Check(draw(176, false, 1), "Home can be identified on startup before unread indicators are painted");
+        for (int frame = 0; frame < 4096; ++frame) {
+            bool const hovering = (frame % 23) < 10;
+            auto const gap = 80.f + 48.f * ((frame / 31) % 4);
+            Check(draw(gap, hovering, hovering ? .8f : 1.f),
+                  "Repeated unread rows and hover changes must not invalidate a verified Home");
+        }
+    }
     for (float scroll : {0.f, 1.f, 26.f, 39.f}) {
         auto cached = HomeArtwork();
         for (auto& art : cached) {
@@ -722,6 +801,12 @@ void TestHomeFlame()
     bad = HomeArtwork();
     bad[2].bounds.y += 8;
     Check(unchanged(initial, bad), "A nearby bitmap is not the Home glyph");
+    bad = HomeArtwork();
+    bad[2].clip.height = 32;
+    Check(unchanged(initial, bad), "A mask ending inside Home cannot authorize a replacement");
+    bad = HomeArtwork();
+    bad[0].clip.height = 0;
+    Check(unchanged(initial, bad), "Hidden artwork cannot authorize a replacement");
     bad = HomeArtwork();
     bad[1] = bad[0];
     Check(unchanged(initial, bad), "Ambiguous Home artwork must disable the replacement for this frame");
@@ -1094,9 +1179,11 @@ int main()
         TestGradientScene();
         TestChatAndProfile();
         TestHomeFlame();
+        TestHomeRecovery();
+        TestHomeDecodeRecovery();
         TestThemes();
     }
     catch (winrt::hresult_error const& error) { std::cerr << winrt::to_string(error.message()) << '\n'; return 1; }
     catch (std::exception const& error) { std::cerr << error.what() << '\n'; return 1; }
-    std::cout << "Build detection, tooltip transitions, native rendering, linear and radial gradients, surface blur, profile glass, settings shadows, menus, server hover, Home images, animation, theme library and startup profile tests passed.\n";
+    std::cout << "Build detection, tooltip transitions, native rendering, linear and radial gradients, surface blur, profile glass, settings shadows, menus, server hover, Home resize and unread notifications, icon recovery, animation, theme library and startup profile tests passed.\n";
 }

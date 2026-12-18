@@ -1,6 +1,7 @@
 #pragma once
 
 #include <windows.h>
+#include <chrono>
 #include <climits>
 
 namespace mica {
@@ -10,6 +11,34 @@ inline constexpr UINT GpuiForceFrame = WM_USER + 5;
 // Coalescing pending requests keeps the highest priority, including a preview
 // that needs to be retried if interaction starts before the worker runs.
 enum class PaintRequest { None, Frame, Animation, Preview };
+
+// A single incomplete scene can otherwise stop both animation and redraws.
+// Retry a lost Home at idle, then invalidate cached tiles once if needed.
+// A hidden or scrolled-away button never starts a continuous repaint loop.
+struct HomeRecovery {
+    using Time = std::chrono::steady_clock::time_point;
+    Time next{};
+    unsigned remaining{};
+
+    void Observe(bool wasVisible, bool visible, Time now)
+    {
+        if (visible) {
+            remaining = 0;
+        } else if (wasVisible) {
+            remaining = 2;
+            next = now + std::chrono::milliseconds(200);
+        }
+    }
+
+    bool Due(Time now) const { return remaining && now >= next; }
+
+    PaintRequest Take(Time now)
+    {
+        if (!Due(now)) return PaintRequest::None;
+        next = now + std::chrono::milliseconds(650);
+        return --remaining ? PaintRequest::Animation : PaintRequest::Preview;
+    }
+};
 
 inline bool CanRefreshTiles(HWND window)
 {

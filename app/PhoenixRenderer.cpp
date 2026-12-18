@@ -396,13 +396,20 @@ struct SceneVector {
     size_t capacity;
     PaintList items;
 
-    bool Valid(size_t limit) const
+    constexpr bool Valid(size_t limit, size_t reservedLimit = 0) const
     {
-        return items.length && items.length <= capacity && capacity <= limit &&
+        return items.length && items.length <= limit && items.length <= capacity &&
+               capacity <= (reservedLimit ? reservedLimit : limit) &&
                items.address >= 0x10000 && items.address % alignof(uint32_t) == 0;
     }
 };
 static_assert(sizeof(SceneVector) == 24);
+
+// Phoenix may keep storage from an earlier image-heavy scene for the entire
+// session. Only the live entries are copied into the artwork surface.
+constexpr size_t MaxArtworkReservation = 65536;
+static_assert(SceneVector{2048, {0x10000, 72}}.Valid(ArtworkSurface::Capacity, MaxArtworkReservation));
+static_assert(!SceneVector{2048, {0x10000, 1025}}.Valid(ArtworkSurface::Capacity, MaxArtworkReservation));
 
 template<class T>
 bool ReadPaints(HANDLE process, PaintList list, std::vector<T>& paints)
@@ -651,6 +658,8 @@ private:
         if (window) background.Update(nullptr, profile, {}, 0);
         window = candidate;
         homeTile.reset();
+        homeKey = {};
+        homeRecovery = {};
         blurRegions.clear();
         glass = {};
         overlays = {};
@@ -743,13 +752,14 @@ private:
         // monochrome, subpixel and finally polychrome artwork.
         auto const list = sceneList + 5 * sizeof(SceneVector);
         SceneVector art{};
-        if (!Read(process.get(), list - sizeof(size_t), art) || !art.Valid(ArtworkSurface::Capacity) ||
+        if (!Read(process.get(), list - sizeof(size_t), art) ||
+            !art.Valid(ArtworkSurface::Capacity, MaxArtworkReservation) ||
             !ReadPaints(process.get(), art.items, artwork)) return {};
         auto const position = std::ranges::find_if(modified, [&](SceneQuad const& q) {
             return q.order > modified.front().order;
         }) - modified.begin();
         auto const before = modified.size();
-        auto const tile = PaintNativeHome(modified, artwork, profile, pixels);
+        auto const tile = PaintNativeHome(modified, artwork, profile, pixels, &homeKey);
         if (!tile) return {};
         if (modified.size() <= HomeImageSurface::Capacity &&
             homeArtwork.Prepare(process.get(), list, art.items, artwork)) return tile;
@@ -782,12 +792,15 @@ private:
         PaintArrows(sceneList, overlays.tooltipBodies, rootArrows);
         effects.SetPreviewBlocked(overlays.BlocksPreview());
         glass.Paint(modified, blurRegions, profile, background);
+        bool const hadHome = homeTile.has_value();
         homeTile = PaintHome(sceneList);
         if (!imageSurface.Prepare(process.get(), sceneList, list, modified)) {
             Restore();
             homeTile.reset();
+            homeRecovery.Observe(hadHome, false, Clock::now());
             return;
         }
+        homeRecovery.Observe(hadHome, homeTile.has_value(), Clock::now());
         colored = true;
         renderedRevision = profileRevision;
     }
@@ -834,7 +847,13 @@ private:
 
     void RefreshHome(Clock::time_point now)
     {
-        if (!homeTile || now < nextHome) return;
+        if (!homeTile) {
+            if (homeRecovery.Due(now) && !overlays.visible && IsWindowVisible(window) &&
+                !IsIconic(window) && CanRefreshTiles(window))
+                effects.Submit(window, std::nullopt, homeRecovery.Take(now));
+            return;
+        }
+        if (now < nextHome) return;
         auto const custom = profile.homeIcon.mode == HomeIconMode::Image;
         if (custom && !homeImage.Animated()) return;
         nextHome = now + (custom ? 50ms : 100ms);
@@ -871,6 +890,10 @@ private:
             bool const redraw = change->palette != profile.palette || change->material != profile.material ||
                                 change->homeIcon != profile.homeIcon ||
                                 change->hdr != profile.hdr || change->protectChatText != profile.protectChatText;
+            if (change->homeIcon != profile.homeIcon) {
+                homeRecovery = {};
+                homeTile.reset();
+            }
             profile = *change;
             if (redraw) {
                 ++profileRevision;
@@ -989,6 +1012,8 @@ private:
     std::optional<Backdrop> requested;
     std::optional<FrameStyle> requestedFrame;
     std::optional<SceneRect> homeTile;
+    HomeArtworkKey homeKey{};
+    HomeRecovery homeRecovery;
     Clock::time_point nextHome{}, nextMotionCheck{};
     bool animateHome{true};
     bool refreshPending{};

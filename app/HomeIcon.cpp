@@ -78,7 +78,9 @@ public:
         if (now < next) return false;
         index = (index + 1) % static_cast<UINT>(delays.size());
         next = now + delays[index];
-        return bitmap->SelectActiveFrame(&Gdiplus::FrameDimensionTime, index) == Gdiplus::Ok;
+        if (bitmap->SelectActiveFrame(&Gdiplus::FrameDimensionTime, index) != Gdiplus::Ok)
+            winrt::throw_hresult(E_FAIL);
+        return true;
     }
 
     bool Animated() const { return delays.size() > 1; }
@@ -200,7 +202,8 @@ struct HomeImageFrames::State {
     HomeIconMode mode{HomeIconMode::Discord};
     std::array<wchar_t, 32> asset{};
     std::optional<Image> image;
-    HomePixels pixels{};
+    std::optional<HomePixels> pixels;
+    Clock::time_point retryAt{};
 };
 
 HomeImageFrames::HomeImageFrames(std::filesystem::path assets, std::filesystem::path flame)
@@ -214,11 +217,12 @@ HomeImageFrames::~HomeImageFrames() = default;
 
 bool HomeImageFrames::Update(HomeIconStyle const& icon, Clock::time_point now, bool animate)
 {
-    bool const visible = state->image.has_value();
+    bool const visible = state->pixels.has_value();
     if (icon.mode == HomeIconMode::Discord || (icon.mode == HomeIconMode::Flame && state->flame.empty())) {
         state->mode = HomeIconMode::Discord;
         state->asset = {};
         state->image.reset();
+        state->pixels.reset();
         return visible;
     }
     // Every import gets a fresh asset ID. A palette change should neither
@@ -227,30 +231,40 @@ bool HomeImageFrames::Update(HomeIconStyle const& icon, Clock::time_point now, b
         state->mode = icon.mode;
         state->asset = icon.asset;
         state->image.reset();
-        try {
-            auto const path = icon.mode == HomeIconMode::Flame ? state->flame : IconAssetPath(state->assets, icon);
-            state->image.emplace(ReadIconBytes(path));
-        } catch (winrt::hresult_error const&) { return visible; }
-        catch (std::exception const&) { return visible; }
-        state->image->Advance(now, animate);
-    } else if (!state->image || !state->image->Advance(now, animate)) {
-        return false;
+        state->pixels.reset();
+        state->retryAt = {};
     }
 
-    HomePixels next{};
-    if (!ScaleHomeImage(state->image->Bitmap(), next)) {
+    // Keep the last complete frame of this asset while the decoder recovers.
+    // The regular update loop also retries missing files when animation is off.
+    auto const retry = [&] {
         state->image.reset();
-        return visible;
-    }
-    if (visible && state->pixels == next) return false;
+        state->retryAt = now + 5s;
+        return visible && !state->pixels;
+    };
+    try {
+        if (!state->image) {
+            if (now < state->retryAt) return false;
+            auto const path = icon.mode == HomeIconMode::Flame ? state->flame : IconAssetPath(state->assets, icon);
+            state->image.emplace(ReadIconBytes(path));
+            state->image->Advance(now, animate);
+        } else if (!state->image->Advance(now, animate)) {
+            return false;
+        }
+    } catch (winrt::hresult_error const&) { return retry(); }
+    catch (std::exception const&) { return retry(); }
+
+    HomePixels next{};
+    if (!ScaleHomeImage(state->image->Bitmap(), next)) return retry();
+    if (state->pixels && *state->pixels == next) return false;
     state->pixels = next;
     return true;
 }
 
 std::span<uint32_t const> HomeImageFrames::Pixels() const
 {
-    if (!state->image) return {};
-    return state->pixels;
+    if (!state->pixels) return {};
+    return *state->pixels;
 }
 
 bool HomeImageFrames::Animated() const

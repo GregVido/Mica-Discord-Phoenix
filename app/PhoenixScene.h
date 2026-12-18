@@ -88,9 +88,22 @@ bool TintScene(std::vector<SceneQuad>& quads, Profile const& profile, float scal
                bool tintTooltips = true);
 bool TintTooltipLayer(std::span<SceneQuad> quads, Profile const& profile);
 bool TintTooltipArrows(std::span<SceneSymbol> symbols, std::span<SceneRect const> bodies, Profile const& profile);
+
+// Atlas locations of the two verified Home sprites for this window. No
+// texture data or screen coordinates are retained between frames.
+struct HomeArtworkKey {
+    struct Part {
+        uint32_t texture, tile;
+        int32_t x, y, side;
+        bool operator==(Part const&) const = default;
+    };
+    std::array<Part, 2> parts{};
+    bool operator==(HomeArtworkKey const&) const = default;
+};
+
 std::optional<SceneRect> PaintNativeHome(std::vector<SceneQuad>& scene, std::span<SceneBitmap> artwork,
                                         Profile const& profile,
-                                        std::span<uint32_t const> pixels);
+                                        std::span<uint32_t const> pixels, HomeArtworkKey* known = nullptr);
 struct FrostGrid;
 std::vector<SceneQuad> ProfileGlass(FrostGrid const& grid, BlurRegion const& card, uint32_t order);
 
